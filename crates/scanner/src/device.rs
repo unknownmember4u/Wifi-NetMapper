@@ -14,6 +14,8 @@ pub struct Device {
     pub ip_addresses: BTreeSet<Ipv4Addr>,
     pub mac_addresses: BTreeSet<String>,
     pub interface: Option<String>,
+    pub vendor: Option<String>,
+    pub hostnames: BTreeSet<String>,
     pub status: DeviceStatus,
     pub first_seen: SystemTime,
     pub last_seen: SystemTime,
@@ -26,6 +28,8 @@ impl Device {
             ip_addresses: BTreeSet::new(),
             mac_addresses: BTreeSet::new(),
             interface,
+            vendor: None,
+            hostnames: BTreeSet::new(),
             status: DeviceStatus::Unknown,
             first_seen: timestamp,
             last_seen: timestamp,
@@ -55,6 +59,12 @@ impl Device {
         }
         for mac in other.mac_addresses {
             self.add_mac(mac);
+        }
+        for hostname in other.hostnames {
+            self.hostnames.insert(hostname);
+        }
+        if self.vendor.is_none() {
+            self.vendor = other.vendor;
         }
         self.update_timestamps(other.first_seen);
         self.update_timestamps(other.last_seen);

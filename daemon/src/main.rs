@@ -138,11 +138,19 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 interface_name,
             );
 
-            println!("\nCORRELATED DEVICES");
-            println!("────────────────────────────────────────────────────");
-            println!("{:<25} {:<20} MAC(s)", "ID", "IP(s)");
+            let fingerprint_engine = fingerprint::FingerprintEngine::new();
+            let final_devices = fingerprint_engine
+                .fingerprint_devices(correlated_devices)
+                .await;
 
-            for dev in &correlated_devices {
+            println!("\nCORRELATED DEVICES");
+            println!("──────────────────────────────────────────────────────────────────────────");
+            println!(
+                "{:<25} {:<20} {:<20} {:<15} MAC(s)",
+                "ID", "VENDOR", "HOSTNAME(s)", "IP(s)"
+            );
+
+            for dev in &final_devices {
                 let ips = dev
                     .ip_addresses
                     .iter()
@@ -155,11 +163,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     .cloned()
                     .collect::<Vec<_>>()
                     .join(",");
+                let hostnames = dev.hostnames.iter().cloned().collect::<Vec<_>>().join(",");
+
                 let macs_str = if macs.is_empty() { "-" } else { &macs };
-                println!("{:<25} {:<20} {}", dev.id, ips, macs_str);
+                let hostnames_str = if hostnames.is_empty() {
+                    "-"
+                } else {
+                    &hostnames
+                };
+                let vendor_str = dev.vendor.as_deref().unwrap_or("-");
+
+                println!(
+                    "{:<25} {:<20} {:<20} {:<15} {}",
+                    dev.id, vendor_str, hostnames_str, ips, macs_str
+                );
             }
             println!();
-            println!("Total correlated devices: {}", correlated_devices.len());
+            println!("Total correlated devices: {}", final_devices.len());
         }
     }
 
