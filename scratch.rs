@@ -1,25 +1,15 @@
-use ipnet::IpNet;
-use nix::ifaddrs::getifaddrs;
-use std::net::IpAddr;
+use std::net::Ipv4Addr;
 
 fn main() {
-    let addrs = getifaddrs().unwrap();
-    for ifaddr in addrs {
-        println!("Interface: {}", ifaddr.interface_name);
-        if let Some(address) = ifaddr.address {
-            if let Some(netmask) = ifaddr.netmask {
-                if let Some(sockaddr) = address.as_sockaddr_in() {
-                    let ip = IpAddr::V4(sockaddr.ip());
-                    if let Some(mask) = netmask.as_sockaddr_in() {
-                        let prefix = u32::from(mask.ip()).leading_ones() as u8;
-                        if let Ok(net) = IpNet::new(ip, prefix) {
-                            println!("IPv4: {}", net);
-                            println!("Network: {}", net.network());
-                            println!("Broadcast: {}", net.broadcast());
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let gw = "000011AC";
+    let val = u32::from_str_radix(gw, 16).unwrap();
+    let bytes = val.to_ne_bytes();
+    let ip = Ipv4Addr::from(bytes);
+    println!("000011AC -> {}", ip);
+    
+    let gw2 = "0A53DA0A";
+    let val2 = u32::from_str_radix(gw2, 16).unwrap();
+    let bytes2 = val2.to_ne_bytes();
+    let ip2 = Ipv4Addr::from(bytes2);
+    println!("0A53DA0A -> {}", ip2);
 }

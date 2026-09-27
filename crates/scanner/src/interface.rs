@@ -117,6 +117,15 @@ pub fn get_interfaces() -> Result<Vec<NetworkInterface>, ScannerError> {
     Ok(result)
 }
 
+pub fn parse_proc_net_route_gateway(gw: &str) -> Option<Ipv4Addr> {
+    if let Ok(gw_u32) = u32::from_str_radix(gw, 16) {
+        // /proc/net/route values are printed in native byte order hex
+        Some(Ipv4Addr::from(gw_u32.to_ne_bytes()))
+    } else {
+        None
+    }
+}
+
 pub fn get_default_gateway() -> Result<(String, IpAddr), ScannerError> {
     let route_file = fs::read_to_string("/proc/net/route")
         .map_err(|e| ScannerError::RoutingInformationUnavailable(e.to_string()))?;
@@ -129,9 +138,7 @@ pub fn get_default_gateway() -> Result<(String, IpAddr), ScannerError> {
             let gw = parts[2];
 
             if dest == "00000000" && gw != "00000000" {
-                if let Ok(gw_u32) = u32::from_str_radix(gw, 16) {
-                    // /proc/net/route gateway is in little endian
-                    let gw_ip = Ipv4Addr::from(gw_u32.to_le());
+                if let Some(gw_ip) = parse_proc_net_route_gateway(gw) {
                     return Ok((iface.to_string(), IpAddr::V4(gw_ip)));
                 }
             }
@@ -155,14 +162,12 @@ pub fn get_active_network_context() -> Result<NetworkContext, ScannerError> {
             .ipv4
             .iter()
             .find(|net| net.contains(&gateway))
-            .or_else(|| interface.ipv4.first())
             .cloned()
     } else {
         interface
             .ipv6
             .iter()
             .find(|net| net.contains(&gateway))
-            .or_else(|| interface.ipv6.first())
             .cloned()
     };
 
@@ -260,5 +265,20 @@ mod tests {
             err2.to_string(),
             "Interface enumeration failed: Permission denied"
         );
+    }
+
+    #[test]
+    fn test_parse_proc_net_route_gateway() {
+        // "000011AC" -> 172.17.0.0
+        let gw1 = parse_proc_net_route_gateway("000011AC");
+        assert_eq!(gw1, Some(Ipv4Addr::new(172, 17, 0, 0)));
+
+        // "0A53DA0A" -> 10.218.83.10
+        let gw2 = parse_proc_net_route_gateway("0A53DA0A");
+        assert_eq!(gw2, Some(Ipv4Addr::new(10, 218, 83, 10)));
+        
+        // Invalid hex
+        let gw3 = parse_proc_net_route_gateway("ZZZ");
+        assert_eq!(gw3, None);
     }
 }
