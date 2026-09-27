@@ -7,6 +7,21 @@ use crate::discovery::{DiscoveryConfig, DiscoveryError, DiscoveryMethod};
 use crate::interface::NetworkContext;
 use crate::observation::{DiscoverySource, Observation};
 
+/// ARP Discovery Implementation
+///
+/// This implementation sends standard ARP requests to the network.
+///
+/// Specifications:
+/// - **Socket Type**: Creates a raw `AF_PACKET` socket with `SOCK_RAW`.
+/// - **Privileges**: A raw packet socket requires `CAP_NET_RAW` or root privileges on Linux.
+///   If privileges are missing, the method gracefully returns `DiscoveryError::PermissionDenied`.
+/// - **Packet Format**: Constructs a standard 42-byte Ethernet + ARP packet:
+///   - Destination MAC: Broadcast (`ff:ff:ff:ff:ff:ff`)
+///   - Source MAC: Extracted from the `NetworkContext` interface.
+///   - Target IP: Iterates over the `NetworkContext` IPv4 host subnet.
+/// - **Validation**: Receives responses on the non-blocking socket, verifies the Ethernet type (0x0806),
+///   ARP opcode (2 = Reply), and validates that the sender's IP is within the `NetworkContext` CIDR subnet.
+/// - **Timeouts**: Uses a non-blocking recvfrom loop with a bounded timeout (`timeout_ms`).
 pub struct ArpDiscovery;
 
 struct RawSocket {

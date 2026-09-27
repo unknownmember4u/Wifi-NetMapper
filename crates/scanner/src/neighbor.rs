@@ -99,7 +99,17 @@ impl DiscoveryMethod for NeighborDiscovery {
 
                     if let Some(ip) = ip {
                         if ctx.network.contains(&IpAddr::V4(ip)) {
-                            let state = nud_state_to_string(u16::from(neigh.header.state));
+                            let state_u16 = u16::from(neigh.header.state);
+                            // Do not report FAILED, INCOMPLETE, NOARP, or NONE as online observations
+                            if state_u16 & 0x20 != 0
+                                || state_u16 & 0x01 != 0
+                                || state_u16 & 0x40 != 0
+                                || state_u16 == 0
+                            {
+                                continue;
+                            }
+
+                            let state = nud_state_to_string(state_u16);
                             observations.push(Observation::new(
                                 DiscoverySource::NeighborTable,
                                 ip,

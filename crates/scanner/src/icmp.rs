@@ -8,6 +8,22 @@ use crate::discovery::{DiscoveryConfig, DiscoveryError, DiscoveryMethod};
 use crate::interface::NetworkContext;
 use crate::observation::{DiscoverySource, Observation};
 
+/// ICMP Discovery Implementation
+///
+/// This implementation sends standard ICMP Echo Requests (Type 8) to the network.
+///
+/// Specifications:
+/// - **Socket Type**: Attempts to create a DGRAM socket with `IPPROTO_ICMP`. If that fails (e.g.
+///   due to missing `ping_group_range` configuration), it falls back to a RAW socket with `IPPROTO_ICMP`.
+/// - **Privileges**: A RAW socket requires `CAP_NET_RAW` or root privileges on Linux. A DGRAM socket
+///   can work without root if the system is configured to allow it.
+/// - **Packet Format**: The payload constructed is a raw ICMP header (8 bytes):
+///   - Type: 8 (Echo Request)
+///   - Code: 0
+///   - Checksum: Computed over the ICMP header using standard ones' complement sum.
+///   - Identifier & Sequence: Arbitrary values (0x1234, 0x0001).
+/// - **Validation**: Receives responses and validates that the source IP is within the `NetworkContext` CIDR subnet.
+/// - **Timeouts**: Uses a non-blocking recv_from loop with a bounded timeout (`timeout_ms`).
 pub struct IcmpDiscovery;
 
 fn create_icmp_socket() -> std::io::Result<Socket> {
