@@ -276,7 +276,7 @@ mod tests {
         // "0A53DA0A" -> 10.218.83.10
         let gw2 = parse_proc_net_route_gateway("0A53DA0A");
         assert_eq!(gw2, Some(Ipv4Addr::new(10, 218, 83, 10)));
-        
+
         // Invalid hex
         let gw3 = parse_proc_net_route_gateway("ZZZ");
         assert_eq!(gw3, None);
