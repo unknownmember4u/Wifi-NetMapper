@@ -131,6 +131,35 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
             println!();
             println!("Total observations: {}", observations.len());
+
+            let interface_name = Some(ctx.interface.name.clone());
+            let correlated_devices = scanner::correlation::CorrelationEngine::correlate(
+                observations.clone(),
+                interface_name,
+            );
+
+            println!("\nCORRELATED DEVICES");
+            println!("────────────────────────────────────────────────────");
+            println!("{:<25} {:<20} MAC(s)", "ID", "IP(s)");
+
+            for dev in &correlated_devices {
+                let ips = dev
+                    .ip_addresses
+                    .iter()
+                    .map(|ip| ip.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let macs = dev
+                    .mac_addresses
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let macs_str = if macs.is_empty() { "-" } else { &macs };
+                println!("{:<25} {:<20} {}", dev.id, ips, macs_str);
+            }
+            println!();
+            println!("Total correlated devices: {}", correlated_devices.len());
         }
     }
 
