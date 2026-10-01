@@ -10,6 +10,7 @@ use tokio::task;
 pub struct FingerprintEngine {
     oui_db: HashMap<String, String>,
     dns_resolver: Arc<dyn Fn(IpAddr) -> Option<String> + Send + Sync>,
+    dns_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl Default for FingerprintEngine {
@@ -38,6 +39,7 @@ impl FingerprintEngine {
         Self {
             oui_db,
             dns_resolver: resolver,
+            dns_semaphore: Arc::new(tokio::sync::Semaphore::new(10)), // Bounded concurrency limit
         }
     }
 
@@ -85,17 +87,28 @@ impl FingerprintEngine {
             }
         }
 
-        let mut futures = Vec::new();
+        let mut join_handles = Vec::new();
         for ip in &device.ip_addresses {
             let ip_addr = IpAddr::V4(*ip);
             let resolver = Arc::clone(&self.dns_resolver);
-            futures.push(task::spawn_blocking(move || resolver(ip_addr)));
+
+            // Acquire permit before spawning task, limiting concurrent lookups
+            let permit = Arc::clone(&self.dns_semaphore)
+                .acquire_owned()
+                .await
+                .unwrap();
+
+            let handle = tokio::spawn(async move {
+                // Keep permit alive for the duration of the lookup
+                let _permit = permit;
+                let blocking_task = task::spawn_blocking(move || resolver(ip_addr));
+                tokio::time::timeout(Duration::from_millis(500), blocking_task).await
+            });
+            join_handles.push(handle);
         }
 
-        for future in futures {
-            if let Ok(Ok(Some(hostname))) =
-                tokio::time::timeout(Duration::from_millis(500), future).await
-            {
+        for handle in join_handles {
+            if let Ok(Ok(Ok(Some(hostname)))) = handle.await {
                 device.hostnames.insert(hostname);
             }
         }
