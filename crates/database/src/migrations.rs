@@ -42,10 +42,12 @@ pub const MIGRATIONS: &[(i64, &str)] = &[(
             UNIQUE (device_id, protocol, port)
         );
 
-        CREATE INDEX IF NOT EXISTS idx_devices_last_seen  ON devices  (last_seen);
-        CREATE INDEX IF NOT EXISTS idx_addresses_device   ON addresses (device_id);
-        CREATE INDEX IF NOT EXISTS idx_addresses_ip       ON addresses (ip);
-        CREATE INDEX IF NOT EXISTS idx_events_device      ON events    (device_id);
-        CREATE INDEX IF NOT EXISTS idx_events_timestamp   ON events    (timestamp);
+        CREATE INDEX IF NOT EXISTS idx_devices_last_seen    ON devices   (last_seen);
+        CREATE INDEX IF NOT EXISTS idx_addresses_device     ON addresses (device_id);
+        CREATE INDEX IF NOT EXISTS idx_addresses_ip         ON addresses (ip);
+        CREATE INDEX IF NOT EXISTS idx_addresses_last_seen  ON addresses (last_seen);
+        CREATE INDEX IF NOT EXISTS idx_events_device        ON events    (device_id);
+        CREATE INDEX IF NOT EXISTS idx_events_timestamp     ON events    (timestamp);
+        CREATE INDEX IF NOT EXISTS idx_services_device      ON services  (device_id);
         "#,
 )];

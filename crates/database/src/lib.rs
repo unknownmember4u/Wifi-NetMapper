@@ -3,11 +3,15 @@ mod migrations;
 mod models;
 
 pub use error::{DbError, DbResult};
-pub use models::{AddressRow, DeviceRow, EventRow, ms_to_system_time, system_time_to_ms};
+pub use models::{
+    AddressRow, DeviceRow, EventRow, ServiceRow, format_timestamp_utc, ms_to_system_time,
+    system_time_to_ms,
+};
 
 use migrations::MIGRATIONS;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use scanner::device::Device;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
@@ -55,7 +59,7 @@ impl DeviceStore {
     }
 
     // -----------------------------------------------------------------------
-    // Internal setup
+    // Internal setup & migrations
     // -----------------------------------------------------------------------
 
     fn configure(&self) -> DbResult<()> {
@@ -64,15 +68,9 @@ impl DeviceStore {
         Ok(())
     }
 
-    fn apply_migrations(&mut self) -> DbResult<()> {
-        // Bootstrap schema_version table — safe to run on every open
-        self.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS schema_version (
-                version INTEGER NOT NULL
-            );",
-        )?;
-
-        let current: i64 = self
+    /// Query the highest applied migration schema version.
+    pub fn schema_version(&self) -> DbResult<i64> {
+        let version: i64 = self
             .conn
             .query_row(
                 "SELECT COALESCE(MAX(version), 0) FROM schema_version",
@@ -80,6 +78,19 @@ impl DeviceStore {
                 |r| r.get(0),
             )
             .unwrap_or(0);
+        Ok(version)
+    }
+
+    /// Apply all pending migrations in order.
+    pub fn apply_migrations(&mut self) -> DbResult<()> {
+        // Bootstrap schema_version table — safe to run on every open
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_version (
+                version INTEGER NOT NULL
+            );",
+        )?;
+
+        let current = self.schema_version()?;
 
         for (version, sql) in MIGRATIONS {
             if *version <= current {
@@ -107,6 +118,8 @@ impl DeviceStore {
     /// - If the device ID is new, INSERT it.
     /// - If it already exists, update vendor, hostnames, status;
     ///   keep the earlier `first_seen` and take the later `last_seen`.
+    /// - Hostnames from existing records are unioned with new ones so that
+    ///   conflicting or progressive hostname discoveries are preserved.
     /// - For each (device_id, ip) pair: INSERT or update `last_seen`.
     ///   `first_seen` is never made later; duplicate rows are never created.
     /// - An `observed` event is inserted for auditing.
@@ -114,23 +127,39 @@ impl DeviceStore {
         let row = DeviceRow::from_device(device)?;
         let tx = self.conn.transaction()?;
 
+        // Query existing hostnames to union with incoming hostnames
+        let existing_hostnames: Option<String> = tx
+            .query_row(
+                "SELECT hostnames FROM devices WHERE id = ?1",
+                params![row.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let mut merged_hostnames: BTreeSet<String> = device.hostnames.clone();
+        if let Some(json_str) = existing_hostnames
+            && let Ok(prev) = serde_json::from_str::<Vec<String>>(&json_str)
+        {
+            for h in prev {
+                merged_hostnames.insert(h);
+            }
+        }
+        let hostnames_json = serde_json::to_string(&merged_hostnames)?;
+
         // Upsert into `devices`
         tx.execute(
             r#"INSERT INTO devices (id, vendor, hostnames, status, first_seen, last_seen)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                ON CONFLICT(id) DO UPDATE SET
-                   vendor    = COALESCE(?2, vendor),
-                   hostnames = CASE
-                                   WHEN json_array_length(?3) > 0 THEN ?3
-                                   ELSE hostnames
-                               END,
-                   status    = ?4,
+                   vendor     = COALESCE(?2, vendor),
+                   hostnames  = ?3,
+                   status     = ?4,
                    first_seen = MIN(first_seen, ?5),
                    last_seen  = MAX(last_seen,  ?6)"#,
             params![
                 row.id,
                 row.vendor,
-                row.hostnames_json,
+                hostnames_json,
                 row.status,
                 row.first_seen_ms,
                 row.last_seen_ms,
@@ -140,7 +169,10 @@ impl DeviceStore {
         // For each IP, upsert into `addresses`.
         // The primary key is (device_id, ip); MAC association is preserved if not null.
         let macs: Vec<&str> = device.mac_addresses.iter().map(|s| s.as_str()).collect();
-        let mac_for_row: Option<&str> = macs.first().copied();
+        let mac_for_row: Option<&str> = macs
+            .first()
+            .copied()
+            .or_else(|| device.id.strip_prefix("mac:"));
         let iface: Option<&str> = device.interface.as_deref();
 
         for ip in &device.ip_addresses {
@@ -271,6 +303,25 @@ impl DeviceStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::Sqlite)
     }
 
+    /// List recent events across all devices (up to `limit`, newest first).
+    pub fn list_all_events(&self, limit: usize) -> DbResult<Vec<EventRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, device_id, event_type, timestamp, metadata
+             FROM events
+             ORDER BY timestamp DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(EventRow {
+                id: r.get(0)?,
+                device_id: r.get(1)?,
+                event_type: r.get(2)?,
+                timestamp_ms: r.get(3)?,
+                metadata_json: r.get(4)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::Sqlite)
+    }
+
     /// Insert an arbitrary event.
     pub fn insert_event(
         &mut self,
@@ -290,6 +341,27 @@ impl DeviceStore {
             ],
         )?;
         Ok(())
+    }
+
+    /// List services associated with a device.
+    pub fn list_services(&self, device_id: &str) -> DbResult<Vec<ServiceRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, device_id, protocol, port, name, first_seen, last_seen
+             FROM services WHERE device_id = ?1 ORDER BY port ASC",
+        )?;
+        let rows = stmt.query_map(params![device_id], |r| {
+            let port: i64 = r.get(3)?;
+            Ok(ServiceRow {
+                id: r.get(0)?,
+                device_id: r.get(1)?,
+                protocol: r.get(2)?,
+                port: port as u16,
+                name: r.get(4)?,
+                first_seen_ms: r.get(5)?,
+                last_seen_ms: r.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::Sqlite)
     }
 }
 
@@ -338,16 +410,18 @@ mod tests {
     fn test_01_init_in_memory() {
         let store = DeviceStore::open_in_memory();
         assert!(store.is_ok(), "In-memory DB should open cleanly");
+        let store = store.unwrap();
+        assert_eq!(store.schema_version().unwrap(), 1);
     }
 
     // 2. Migration application
     #[test]
     fn test_02_migration_applies_schema() {
         let store = DeviceStore::open_in_memory().unwrap();
-        // If migrations ran, we can list devices without error
         let result = store.list_devices();
         assert!(result.is_ok());
         assert!(result.unwrap().is_empty());
+        assert_eq!(store.schema_version().unwrap(), 1);
     }
 
     // 3. Reopening an existing database
@@ -374,11 +448,12 @@ mod tests {
         let path = tmp.path().to_path_buf();
         // Open twice — migrations must not fail on second open
         DeviceStore::open(&path).unwrap();
-        let result = DeviceStore::open(&path);
+        let mut store = DeviceStore::open(&path).unwrap();
         assert!(
-            result.is_ok(),
-            "Second open should apply migrations idempotently"
+            store.apply_migrations().is_ok(),
+            "apply_migrations should be idempotent"
         );
+        assert_eq!(store.schema_version().unwrap(), 1);
     }
 
     // 5. Upserting a new device
@@ -389,6 +464,7 @@ mod tests {
         store.upsert_device(&d).unwrap();
         let devs = store.list_devices().unwrap();
         assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].status, "online");
     }
 
     // 6. Updating an existing device
@@ -521,9 +597,22 @@ mod tests {
         store.upsert_device(&d).unwrap();
         let row = store.get_device("ip:10.0.0.1").unwrap();
         assert!(row.vendor.is_none(), "Vendor should be None when not set");
+
+        // Update with vendor
+        let mut d2 = make_device("ip:10.0.0.1", Ipv4Addr::new(10, 0, 0, 1));
+        d2.vendor = Some("Apple Inc.".to_string());
+        store.upsert_device(&d2).unwrap();
+        let row2 = store.get_device("ip:10.0.0.1").unwrap();
+        assert_eq!(row2.vendor.as_deref(), Some("Apple Inc."));
+
+        // Subsequent update without vendor does not erase existing vendor
+        let d3 = make_device("ip:10.0.0.1", Ipv4Addr::new(10, 0, 0, 1));
+        store.upsert_device(&d3).unwrap();
+        let row3 = store.get_device("ip:10.0.0.1").unwrap();
+        assert_eq!(row3.vendor.as_deref(), Some("Apple Inc."));
     }
 
-    // 14. Multiple hostname preservation
+    // 14. Multiple hostname preservation (including multi-scan union)
     #[test]
     fn test_14_multiple_hostnames() {
         let mut store = DeviceStore::open_in_memory().unwrap();
@@ -538,6 +627,17 @@ mod tests {
         let mut hs = row.hostnames().unwrap();
         hs.sort();
         assert_eq!(hs, vec!["gateway", "router.local"]);
+
+        // A subsequent scan discovers a new hostname — both previous and new must be preserved
+        let mut d2 = Device::new("mac:fe:dc:ba:09:87:65".to_string(), None, ts);
+        d2.add_ip(Ipv4Addr::new(10, 1, 1, 1));
+        d2.hostnames.insert("core-switch".to_string());
+        store.upsert_device(&d2).unwrap();
+
+        let row2 = store.get_device("mac:fe:dc:ba:09:87:65").unwrap();
+        let mut hs2 = row2.hostnames().unwrap();
+        hs2.sort();
+        assert_eq!(hs2, vec!["core-switch", "gateway", "router.local"]);
     }
 
     // 15. Device retrieval by ID
@@ -596,6 +696,22 @@ mod tests {
         let events = store.list_events("mac:99:88:77:66:55:44", 10).unwrap();
         assert!(!events.is_empty());
         assert_eq!(events[0].event_type, "observed");
+
+        let meta = events[0].metadata().unwrap();
+        assert_eq!(meta["ip_count"], 1);
+
+        // Test insert_event and list_all_events
+        store
+            .insert_event(
+                Some("mac:99:88:77:66:55:44"),
+                "custom_event",
+                1_700_000_100_000,
+                &serde_json::json!({"action": "test"}),
+            )
+            .unwrap();
+        let all_events = store.list_all_events(10).unwrap();
+        assert_eq!(all_events.len(), 2);
+        assert_eq!(all_events[0].event_type, "custom_event");
     }
 
     // 19. Foreign-key enforcement
@@ -637,13 +753,9 @@ mod tests {
     // 21. Invalid database path error handling
     #[test]
     fn test_21_invalid_path() {
-        // "/" is not writable by normal users — attempting to create a subdir under it
-        // reliably produces a Permission denied or similar OS error.
-        // We only check that the function does not panic; an Ok is also acceptable
-        // in environments where the path happens to be writable (e.g. CI with root).
         let very_deep = PathBuf::from("/proc/self/mem/db/cannot/exist/db.sqlite");
         let result = DeviceStore::open(&very_deep);
-        // Must not panic. Whether it errors or not depends on the OS.
+        // Must not panic. Whether it errors or not depends on OS/permissions.
         let _ = result;
     }
 
@@ -679,5 +791,63 @@ mod tests {
             assert_eq!(row.id, expected_id);
             assert_eq!(row.vendor.as_deref(), Some("Test Vendor"));
         }
+    }
+
+    // 24. Timestamp safety and civil conversion
+    #[test]
+    fn test_24_timestamp_safety() {
+        // Negative ms should not panic
+        let t_neg = ms_to_system_time(-500);
+        assert_eq!(t_neg, SystemTime::UNIX_EPOCH);
+
+        // Huge ms should not panic
+        let t_huge = ms_to_system_time(i64::MAX);
+        assert!(t_huge >= SystemTime::UNIX_EPOCH);
+
+        // Normal conversion
+        let formatted = format_timestamp_utc(1_700_000_000_000);
+        assert_eq!(formatted, "2023-11-14 22:13:20 UTC");
+
+        let formatted_epoch = format_timestamp_utc(0);
+        assert_eq!(formatted_epoch, "1970-01-01 00:00:00 UTC");
+
+        let formatted_neg = format_timestamp_utc(-1000);
+        assert_eq!(formatted_neg, "1970-01-01 00:00:00 UTC");
+    }
+
+    // 25. Services schema readiness and isolation
+    #[test]
+    fn test_25_services_schema_readiness() {
+        let mut store = DeviceStore::open_in_memory().unwrap();
+        let d = make_device("mac:11:22:33:00:00:01", Ipv4Addr::new(10, 0, 0, 1));
+        store.upsert_device(&d).unwrap();
+
+        // Querying services returns empty without errors
+        let services = store.list_services("mac:11:22:33:00:00:01").unwrap();
+        assert!(services.is_empty());
+
+        // Can insert and query a service row directly
+        store
+            .conn
+            .execute(
+                "INSERT INTO services (device_id, protocol, port, name, first_seen, last_seen)
+                 VALUES (?1, 'tcp', 80, 'http', 1000, 2000)",
+                params!["mac:11:22:33:00:00:01"],
+            )
+            .unwrap();
+
+        let services = store.list_services("mac:11:22:33:00:00:01").unwrap();
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].protocol, "tcp");
+        assert_eq!(services[0].port, 80);
+        assert_eq!(services[0].name.as_deref(), Some("http"));
+
+        // Unique constraint on (device_id, protocol, port)
+        let dup = store.conn.execute(
+            "INSERT INTO services (device_id, protocol, port, name, first_seen, last_seen)
+             VALUES (?1, 'tcp', 80, 'http', 1000, 2000)",
+            params!["mac:11:22:33:00:00:01"],
+        );
+        assert!(dup.is_err(), "Duplicate service must be rejected");
     }
 }

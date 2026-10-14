@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use database::{DbError, DeviceStore, default_db_path};
+use database::{DbError, DeviceStore, default_db_path, format_timestamp_utc};
 use scanner::arp::ArpDiscovery;
 use scanner::discovery::{DiscoveryConfig, DiscoveryOrchestrator};
 use scanner::icmp::IcmpDiscovery;
@@ -258,10 +258,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             }
 
             println!(
-                "{:<25} {:<20} {:<15} {:<8} FIRST SEEN",
-                "ID", "VENDOR", "HOSTNAME(s)", "STATUS"
+                "{:<25} {:<20} {:<15} {:<8} {:<24} LAST SEEN",
+                "ID", "VENDOR", "HOSTNAME(s)", "STATUS", "FIRST SEEN"
             );
-            println!("{}", "─".repeat(90));
+            println!("{}", "─".repeat(110));
 
             for row in &devices {
                 let vendor = row.vendor.as_deref().unwrap_or("-");
@@ -271,19 +271,24 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 } else {
                     hostnames
                 };
-                let first_seen = row.first_seen();
-                let first_seen_str = format_system_time(first_seen);
+                let first_seen_str = format_timestamp_utc(row.first_seen_ms);
+                let last_seen_str = format_timestamp_utc(row.last_seen_ms);
 
                 println!(
-                    "{:<25} {:<20} {:<15} {:<8} {}",
-                    row.id, vendor, hostnames_str, row.status, first_seen_str
+                    "{:<25} {:<20} {:<15} {:<8} {:<24} {}",
+                    row.id, vendor, hostnames_str, row.status, first_seen_str, last_seen_str
                 );
 
                 // Show address details
                 let addrs = store.list_addresses(&row.id).unwrap_or_default();
                 for addr in &addrs {
                     let mac = addr.mac.as_deref().unwrap_or("-");
-                    println!("  IP: {:<18} MAC: {}", addr.ip, mac);
+                    let iface = addr.interface.as_deref().unwrap_or("-");
+                    let addr_last_seen = format_timestamp_utc(addr.last_seen_ms);
+                    println!(
+                        "  IP: {:<16} MAC: {:<18} IFACE: {:<8} LAST SEEN: {}",
+                        addr.ip, mac, iface, addr_last_seen
+                    );
                 }
             }
             println!();
@@ -292,24 +297,4 @@ async fn main() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
-}
-
-fn format_system_time(t: std::time::SystemTime) -> String {
-    match t.duration_since(std::time::SystemTime::UNIX_EPOCH) {
-        Ok(d) => {
-            let secs = d.as_secs();
-            // Simple UTC formatting: YYYY-MM-DD HH:MM:SS
-            let s = secs % 60;
-            let m = (secs / 60) % 60;
-            let h = (secs / 3600) % 24;
-            let total_days = secs / 86400;
-            // Simplified calendar calculation for display purposes
-            let year_approx = 1970 + total_days / 365;
-            format!(
-                "{}-??-?? {:02}:{:02}:{:02} UTC (approx year {})",
-                year_approx, h, m, s, year_approx
-            )
-        }
-        Err(_) => "unknown".to_string(),
-    }
 }
