@@ -91,18 +91,25 @@ impl FingerprintEngine {
         for ip in &device.ip_addresses {
             let ip_addr = IpAddr::V4(*ip);
             let resolver = Arc::clone(&self.dns_resolver);
-
-            // Acquire permit before spawning task, limiting concurrent lookups
-            let permit = Arc::clone(&self.dns_semaphore)
-                .acquire_owned()
-                .await
-                .unwrap();
+            let semaphore = Arc::clone(&self.dns_semaphore);
 
             let handle = tokio::spawn(async move {
-                // Keep permit alive for the duration of the lookup
-                let _permit = permit;
-                let blocking_task = task::spawn_blocking(move || resolver(ip_addr));
-                tokio::time::timeout(Duration::from_millis(500), blocking_task).await
+                // Apply the timeout to both the queue wait and the resolution
+                tokio::time::timeout(Duration::from_millis(500), async move {
+                    // Acquire permit INSIDE the async task so the `for` loop does not block
+                    let permit = semaphore.acquire_owned().await.unwrap();
+
+                    let blocking_task = task::spawn_blocking(move || {
+                        // Move permit into the blocking closure!
+                        // It will ONLY be dropped when this closure actually returns.
+                        // This prevents timed-out threads from falsely opening up concurrency slots.
+                        let _permit = permit;
+                        resolver(ip_addr)
+                    });
+
+                    blocking_task.await
+                })
+                .await
             });
             join_handles.push(handle);
         }
@@ -301,5 +308,52 @@ mod tests {
         let e = mock_engine();
         let res = e.fingerprint_devices(vec![]).await;
         assert!(res.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_17_concurrency_limit_with_timeout() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let active_threads = Arc::new(AtomicUsize::new(0));
+        let max_threads_observed = Arc::new(AtomicUsize::new(0));
+
+        let active_clone = active_threads.clone();
+        let max_clone = max_threads_observed.clone();
+
+        let engine = FingerprintEngine::new().with_resolver(move |_| {
+            let current = active_clone.fetch_add(1, Ordering::SeqCst) + 1;
+            let mut max = max_clone.load(Ordering::SeqCst);
+            while current > max {
+                let _ =
+                    max_clone.compare_exchange(max, current, Ordering::SeqCst, Ordering::SeqCst);
+                max = max_clone.load(Ordering::SeqCst);
+            }
+
+            // Sleep for 1 second, intentionally exceeding the 500ms timeout
+            std::thread::sleep(Duration::from_millis(1000));
+
+            active_clone.fetch_sub(1, Ordering::SeqCst);
+            None
+        });
+
+        // Create a device with 15 IPs
+        let mut d = test_device(None, None);
+        for i in 1..=15 {
+            d.add_ip(Ipv4Addr::new(10, 0, 0, i));
+        }
+
+        let start = tokio::time::Instant::now();
+        let _ = engine.fingerprint(d).await;
+        let elapsed = start.elapsed();
+
+        // The fingerprint call should return after roughly 500ms due to timeout,
+        // even though the threads sleep for 1000ms.
+        assert!(elapsed.as_millis() >= 500);
+        // We'll allow up to 800ms for tokio overhead and test execution fuzziness,
+        // but it strictly shouldn't block for 15 * 1000ms or even 2000ms.
+        assert!(elapsed.as_millis() < 800);
+
+        // Max threads observed should NEVER exceed 10 because the concurrency permit
+        // is held inside the blocking closure.
+        assert_eq!(max_threads_observed.load(Ordering::SeqCst), 10);
     }
 }
