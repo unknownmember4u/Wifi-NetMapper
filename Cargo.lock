@@ -182,11 +182,13 @@ dependencies = [
 name = "database"
 version = "0.1.0"
 dependencies = [
+ "fingerprint",
  "rusqlite",
  "scanner",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

@@ -392,6 +392,7 @@ pub fn default_db_path() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fingerprint::FingerprintEngine;
     use scanner::device::{Device, DeviceStatus};
     use std::net::Ipv4Addr;
     use std::time::{Duration, SystemTime};
@@ -849,5 +850,125 @@ mod tests {
             params!["mac:11:22:33:00:00:01"],
         );
         assert!(dup.is_err(), "Duplicate service must be rejected");
+    }
+
+    // 26. Regression test: Unresolved hostnames remain empty through fingerprinting, persistence, and retrieval
+    #[tokio::test]
+    async fn test_26_unresolved_hostnames_remain_empty_through_pipeline() {
+        let engine = FingerprintEngine::new().with_resolver(|_| None);
+
+        let test_ips = [
+            Ipv4Addr::new(192, 168, 1, 100),
+            Ipv4Addr::new(10, 144, 218, 18),
+        ];
+
+        let mut store = DeviceStore::open_in_memory().unwrap();
+
+        for ip in test_ips {
+            let id = format!("ip:{ip}");
+            let mut dev = Device::new(id.clone(), None, SystemTime::now());
+            dev.add_ip(ip);
+
+            // 1. Initial state: hostnames collection must be empty
+            assert!(dev.hostnames.is_empty());
+
+            // 2. Through fingerprinting: unresolved reverse DNS returns None; hostnames must remain empty
+            let fingerprinted = engine.fingerprint(dev).await;
+            assert!(
+                fingerprinted.hostnames.is_empty(),
+                "Fingerprinted device must preserve an empty hostname collection when reverse DNS returns no result"
+            );
+
+            // 3. Through persistence: upsert into SQLite
+            store.upsert_device(&fingerprinted).unwrap();
+
+            // 4. Through retrieval: loaded device must retain empty hostnames
+            let retrieved = store.get_device(&id).unwrap();
+            let hostnames = retrieved.hostnames().unwrap();
+            assert!(
+                hostnames.is_empty(),
+                "Retrieved device hostnames must remain empty for unresolved reverse DNS"
+            );
+            assert_eq!(
+                retrieved.hostnames_json, "[]",
+                "SQLite hostnames column must store empty JSON array '[]'"
+            );
+            assert!(
+                !hostnames.contains(&"Anonymous".to_string()),
+                "Fabricated hostname 'Anonymous' must never be persisted or retrieved"
+            );
+        }
+
+        // Also verify via list_devices
+        let devices = store.list_devices().unwrap();
+        assert_eq!(devices.len(), 2);
+        for row in devices {
+            assert!(row.hostnames().unwrap().is_empty());
+            assert_eq!(row.hostnames_json, "[]");
+        }
+    }
+
+    // 27. Regression test: Address timestamp monotonicity with out-of-order observations
+    #[test]
+    fn test_27_address_timestamp_monotonicity_out_of_order() {
+        let mut store = DeviceStore::open_in_memory().unwrap();
+
+        let t1_early = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let t2_mid_early = SystemTime::UNIX_EPOCH + Duration::from_secs(1_500_000);
+        let t3_mid_late = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000);
+        let t4_late = SystemTime::UNIX_EPOCH + Duration::from_secs(3_000_000);
+
+        let device_id = "mac:aa:bb:cc:dd:ee:99";
+        let test_ip = Ipv4Addr::new(10, 144, 218, 18);
+
+        // 1. Insert newer observation first:
+        // first_seen = t3_mid_late, last_seen = t4_late
+        let mut d_newer = Device::new(
+            device_id.to_string(),
+            Some("wlan0".to_string()),
+            t3_mid_late,
+        );
+        d_newer.add_ip(test_ip);
+        d_newer.add_mac("aa:bb:cc:dd:ee:99".to_string());
+        d_newer.update_timestamps(t4_late);
+        store.upsert_device(&d_newer).unwrap();
+
+        let addrs1 = store.list_addresses(device_id).unwrap();
+        assert_eq!(addrs1.len(), 1);
+        assert_eq!(addrs1[0].ip, test_ip.to_string());
+        assert_eq!(
+            addrs1[0].first_seen_ms,
+            system_time_to_ms(t3_mid_late).unwrap()
+        );
+        assert_eq!(addrs1[0].last_seen_ms, system_time_to_ms(t4_late).unwrap());
+
+        // 2. Insert older observation second for the same (device_id, ip):
+        // first_seen = t1_early, last_seen = t2_mid_early
+        let mut d_older = Device::new(device_id.to_string(), Some("wlan0".to_string()), t1_early);
+        d_older.add_ip(test_ip);
+        d_older.add_mac("aa:bb:cc:dd:ee:99".to_string());
+        d_older.update_timestamps(t2_mid_early);
+        store.upsert_device(&d_older).unwrap();
+
+        let addrs2 = store.list_addresses(device_id).unwrap();
+        assert_eq!(addrs2.len(), 1, "Duplicate address row must not be created");
+        assert_eq!(addrs2[0].ip, test_ip.to_string());
+        // Verify first_seen remains the minimum across all observations
+        assert_eq!(
+            addrs2[0].first_seen_ms,
+            system_time_to_ms(t1_early).unwrap(),
+            "first_seen must remain the minimum timestamp across all observations (including older arriving after newer)"
+        );
+        // Verify last_seen remains the maximum across all observations
+        assert_eq!(
+            addrs2[0].last_seen_ms,
+            system_time_to_ms(t4_late).unwrap(),
+            "last_seen must remain the maximum timestamp across all observations"
+        );
+
+        // Also check device-level timestamps
+        let dev_row = store.get_device(device_id).unwrap();
+        assert_eq!(dev_row.first_seen_ms, system_time_to_ms(t1_early).unwrap());
+        assert_eq!(dev_row.last_seen_ms, system_time_to_ms(t4_late).unwrap());
     }
 }
