@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 use database::{DbError, DeviceStore, default_db_path, format_timestamp_utc};
+use monitor::{LiveMonitor, MonitorConfig, MonitoringEventType, NetworkScanSource};
 use scanner::arp::ArpDiscovery;
 use scanner::discovery::{DiscoveryConfig, DiscoveryOrchestrator};
 use scanner::icmp::IcmpDiscovery;
@@ -7,6 +8,8 @@ use scanner::interface::{InterfaceState, get_active_network_context, get_interfa
 use scanner::neighbor::NeighborDiscovery;
 use std::error::Error;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 use topology::{TopologyEngine, TopologyGraph};
 use tracing::{Level, info, warn};
 use tracing_subscriber::FmtSubscriber;
@@ -36,6 +39,30 @@ enum Commands {
     Topology,
     /// List all previously persisted devices
     Devices,
+    /// Monitor the network continuously for changes and events
+    Monitor {
+        /// Polling interval in seconds (default: 5)
+        #[arg(long, default_value = "5")]
+        interval_secs: u64,
+
+        /// Number of consecutive missed scans before declaring a device offline (default: 3)
+        #[arg(long, default_value = "3")]
+        missed_threshold: u32,
+
+        /// Maximum number of scans to run before exiting (defaults to unlimited)
+        #[arg(long)]
+        max_scans: Option<usize>,
+    },
+    /// List recorded network monitoring events
+    Events {
+        /// Optional device ID filter
+        #[arg(long)]
+        device: Option<String>,
+
+        /// Maximum number of events to show (default: 50)
+        #[arg(long, default_value = "50")]
+        limit: usize,
+    },
 }
 
 #[tokio::main]
@@ -339,6 +366,120 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let topology_engine = TopologyEngine::new();
             let topo_graph = topology_engine.build(Some(&ctx), &final_devices)?;
             print_topology_summary(&topo_graph);
+        }
+
+        Commands::Monitor {
+            interval_secs,
+            missed_threshold,
+            max_scans,
+        } => {
+            let db_path = cli.db.clone().unwrap_or_else(default_db_path);
+            println!("LIVE NETWORK MONITOR");
+            println!("──────────────────────────────────────────────────────────────────────────");
+            println!("Database        : {}", db_path.display());
+            println!("Scan Interval   : {}s", interval_secs);
+            println!("Missed Threshold: {} scans", missed_threshold);
+            if let Some(m) = max_scans {
+                println!("Max Scans       : {}", m);
+            }
+            println!("Press Ctrl+C to stop monitoring cleanly.\n");
+
+            let ctx = match get_active_network_context() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("ERROR: Failed to detect active network interface: {}", e);
+                    return Ok(());
+                }
+            };
+
+            let discovery_config = DiscoveryConfig::default();
+            let scan_source = Arc::new(NetworkScanSource::new(ctx, discovery_config));
+            let monitor_config =
+                MonitorConfig::new(Duration::from_secs(*interval_secs), *missed_threshold);
+            let live_monitor = LiveMonitor::new(monitor_config, db_path, scan_source);
+
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<monitor::MonitoringEvent>(100);
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+
+            // Spawn Ctrl+C listener
+            let s_tx = shutdown_tx.clone();
+            tokio::spawn(async move {
+                if let Ok(()) = tokio::signal::ctrl_c().await {
+                    println!("\nShutdown requested (Ctrl+C). Stopping monitor...");
+                    let _ = s_tx.send(true);
+                }
+            });
+
+            // Spawn event receiver and printer
+            let printer_handle = tokio::spawn(async move {
+                println!(
+                    "{:<23} {:<22} {:<24} DETAILS",
+                    "TIMESTAMP", "EVENT TYPE", "DEVICE ID"
+                );
+                println!("{}", "─".repeat(95));
+                while let Some(event) = rx.recv().await {
+                    let ts_str = format_timestamp_utc(event.timestamp_ms);
+                    let ev_type_str = match event.event_type {
+                        MonitoringEventType::DeviceFirstObserved => "[FIRST OBSERVED]",
+                        MonitoringEventType::DeviceReobserved => "[REOBSERVED]",
+                        MonitoringEventType::DeviceChanged => "[CHANGED]",
+                        MonitoringEventType::DeviceOffline => "[OFFLINE]",
+                    };
+                    let details = serde_json::to_string(&event.metadata).unwrap_or_default();
+                    println!(
+                        "{:<23} {:<22} {:<24} {}",
+                        ts_str, ev_type_str, event.device_id, details
+                    );
+                }
+            });
+
+            if let Err(e) = live_monitor.run(tx, shutdown_rx, *max_scans).await {
+                eprintln!("Monitor error: {}", e);
+            }
+
+            let _ = printer_handle.await;
+            println!("Monitor terminated.");
+        }
+
+        Commands::Events { device, limit } => {
+            let db_path = cli.db.clone().unwrap_or_else(default_db_path);
+            println!("MONITORING EVENTS");
+            println!("──────────────────────────────────────────────────────────────────────────");
+            println!("Database  : {}", db_path.display());
+            println!();
+
+            let store = match DeviceStore::open(&db_path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("ERROR: Cannot open database: {}", e);
+                    return Ok(());
+                }
+            };
+
+            let events = if let Some(d) = device {
+                store.list_events(d, *limit)?
+            } else {
+                store.list_all_events(*limit)?
+            };
+
+            if events.is_empty() {
+                println!("No events recorded yet.");
+                return Ok(());
+            }
+
+            println!(
+                "{:<23} {:<22} {:<24} METADATA",
+                "TIMESTAMP", "EVENT TYPE", "DEVICE ID"
+            );
+            println!("{}", "─".repeat(95));
+            for ev in &events {
+                let ts_str = format_timestamp_utc(ev.timestamp_ms);
+                let dev_id = ev.device_id.as_deref().unwrap_or("-");
+                println!(
+                    "{:<23} {:<22} {:<24} {}",
+                    ts_str, ev.event_type, dev_id, ev.metadata_json
+                );
+            }
         }
     }
 

@@ -57,6 +57,19 @@ impl Default for DiscoveryOrchestrator {
     }
 }
 
+/// Result of a discovery pass including observations and any method failure diagnostics.
+#[derive(Debug, Clone, Default)]
+pub struct ScanResult {
+    pub observations: Vec<Observation>,
+    pub failed_methods: Vec<String>,
+}
+
+impl ScanResult {
+    pub fn is_degraded(&self) -> bool {
+        !self.failed_methods.is_empty()
+    }
+}
+
 impl DiscoveryOrchestrator {
     pub fn new() -> Self {
         Self {
@@ -68,7 +81,12 @@ impl DiscoveryOrchestrator {
         self.methods.push(method);
     }
 
-    pub async fn run(&self, ctx: &NetworkContext, config: &DiscoveryConfig) -> Vec<Observation> {
+    /// Run all configured discovery methods and return detailed observations and diagnostics.
+    pub async fn run_with_diagnostics(
+        &self,
+        ctx: &NetworkContext,
+        config: &DiscoveryConfig,
+    ) -> ScanResult {
         let mut futures = Vec::new();
 
         for method in &self.methods {
@@ -77,17 +95,28 @@ impl DiscoveryOrchestrator {
         }
 
         let results = futures::future::join_all(futures).await;
-        let mut all_observations = Vec::new();
+        let mut observations = Vec::new();
+        let mut failed_methods = Vec::new();
 
         for result in results {
-            if let Ok(observations) = result {
-                all_observations.extend(observations);
-            } else if let Err(e) = result {
-                tracing::warn!("Discovery method failed: {}", e);
+            match result {
+                Ok(obs) => observations.extend(obs),
+                Err(e) => {
+                    tracing::warn!("Discovery method failed: {}", e);
+                    failed_methods.push(e.to_string());
+                }
             }
         }
 
-        all_observations
+        ScanResult {
+            observations,
+            failed_methods,
+        }
+    }
+
+    /// Run all configured discovery methods and return all gathered observations.
+    pub async fn run(&self, ctx: &NetworkContext, config: &DiscoveryConfig) -> Vec<Observation> {
+        self.run_with_diagnostics(ctx, config).await.observations
     }
 }
 
