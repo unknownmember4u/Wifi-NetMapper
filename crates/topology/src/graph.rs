@@ -42,43 +42,49 @@ impl TopologyNode {
     }
 }
 
-/// Semantics of a directed relationship between two topology nodes.
+/// Precise semantics of an edge in the topology graph.
+///
+/// Relationships are only created when justified by concrete, observed evidence:
+/// - `DefaultGateway`: Host kernel routing table identifies target as next-hop default gateway.
+/// - `L2Reachability`: Host directly observed target device on local Layer-2 broadcast domain via ARP/neighbor discovery.
+///
+/// Note: Switch-port links, physical cabling, wireless associations, and device-to-device links
+/// are never manufactured from shared subnet membership or ARP probes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeType {
-    /// Direct default gateway routing route from the scanning host/interface to the router.
+    /// Direct routing association from the scanning host/interface to the default gateway.
     DefaultGateway,
     /// Direct Layer-2 reachability on the scanning interface broadcast domain.
-    BroadcastDomain,
-    /// Inferred upstream forwarding route from a subnet device through the default gateway.
-    RoutesViaGateway,
+    L2Reachability,
 }
 
 /// Explicit distinction between directly observed relationships and inferred relationships.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelationKind {
-    /// Observed directly via kernel routing tables or link-layer observation.
+    /// Observed directly via kernel routing tables or link-layer ARP/neighbor discovery.
     Observed,
-    /// Inferred logically (e.g. device in same subnet forwarding via default gateway).
+    /// Inferred logically based on network context with explicit evidence.
     Inferred,
 }
 
-/// High-level categorization of confidence score.
+/// High-level categorization of confidence level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfidenceLevel {
-    /// 1.0 - fully confirmed by kernel or direct observation.
+    /// Confirmed (1.0) - directly verified by authoritative local kernel state or link-layer discovery.
     Confirmed,
-    /// 0.80..=0.99 - strongly supported inference.
-    High,
-    /// 0.50..=0.79 - plausible inference with documented caveats.
-    Medium,
-    /// < 0.50 - weak inference.
-    Low,
+    /// Inferred (< 1.0) - deduced from secondary indicators with documented caveats.
+    Inferred,
 }
 
-/// Normalized, validated confidence score in range [0.0, 1.0].
+/// Bounded, evidence-backed confidence score in range [0.0, 1.0].
+///
+/// Semantics:
+/// - `1.0` (Confirmed): Fully established by direct kernel state (e.g. active routing table
+///   gateway entry) or direct link-layer interaction (e.g. ARP response / neighbor table).
+/// - Values are not chosen arbitrarily; they reflect the strength of the underlying evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Confidence {
     value: f32,
@@ -92,12 +98,8 @@ impl Confidence {
         }
         let level = if (value - 1.0).abs() < 1e-6 {
             ConfidenceLevel::Confirmed
-        } else if value >= 0.80 {
-            ConfidenceLevel::High
-        } else if value >= 0.50 {
-            ConfidenceLevel::Medium
         } else {
-            ConfidenceLevel::Low
+            ConfidenceLevel::Inferred
         };
         Ok(Self { value, level })
     }
@@ -122,7 +124,7 @@ impl Confidence {
 /// Explicit evidence and provenance attached to an edge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EdgeEvidence {
-    /// Machine-readable evidence source (e.g. "kernel_routing_table", "l2_broadcast_domain", "subnet_membership").
+    /// Machine-readable evidence source (e.g. "kernel_routing_table", "l2_reachability").
     pub source: String,
     /// Human-readable explanation and context.
     pub detail: String,
@@ -147,7 +149,7 @@ impl EdgeEvidence {
     }
 }
 
-/// Directed, typed edge representing a relationship between two nodes in the topology graph.
+/// Directed, typed edge representing a validated relationship between two nodes in the topology graph.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopologyEdge {
     pub id: String,

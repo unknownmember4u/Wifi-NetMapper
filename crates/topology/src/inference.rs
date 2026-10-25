@@ -41,13 +41,10 @@ impl TopologyEngine {
             IpAddr::V4(v4) => Some(v4),
             _ => None,
         });
-        let subnet = context.map(|ctx| ctx.network);
 
-        // 2. Identify which device (if any) represents the local interface or gateway
-        let mut local_node_id: Option<String> = None;
+        // 2. Identify which device (if any) represents the gateway.
+        // We reuse its authoritative Phase 3 device ID and create only one gateway node.
         let mut gateway_node_id: Option<String> = None;
-
-        // Check if any discovered device matches the gateway IP
         if let Some(gw_ip) = gateway_ipv4 {
             for dev in devices {
                 if dev.ip_addresses.contains(&gw_ip) {
@@ -57,36 +54,9 @@ impl TopologyEngine {
             }
         }
 
-        // Check if any discovered device matches the local host interface MAC or IP
-        if let Some(ref mac) = local_iface_mac {
-            let normalized_mac = mac.to_uppercase();
-            for dev in devices {
-                if dev.mac_addresses.contains(&normalized_mac)
-                    || dev.mac_addresses.contains(mac)
-                    || dev
-                        .id
-                        .eq_ignore_ascii_case(&format!("mac:{normalized_mac}"))
-                {
-                    local_node_id = Some(dev.id.clone());
-                    break;
-                }
-            }
-        }
-        if local_node_id.is_none()
-            && let Some(ip) = local_iface_ip
-        {
-            for dev in devices {
-                if dev.ip_addresses.contains(&ip) {
-                    local_node_id = Some(dev.id.clone());
-                    break;
-                }
-            }
-        }
-
-        // If local interface wasn't in devices list, create a dedicated node if context exists
-        if local_node_id.is_none()
-            && let Some(ref iface_name) = local_iface_name
-        {
+        // 3. Local interface node: kept strictly distinct from the gateway device.
+        let mut local_node_id: Option<String> = None;
+        if let Some(ref iface_name) = local_iface_name {
             let iface_id = format!("interface:{iface_name}");
             let mut node = TopologyNode::new(iface_id.clone(), NodeKind::LocalInterface);
             if let Some(ip) = local_iface_ip {
@@ -100,15 +70,15 @@ impl TopologyEngine {
             local_node_id = Some(iface_id);
         }
 
-        // 3. Populate device nodes (deduplicating by device ID)
+        // 4. Populate discovered devices (deduplicating by device ID)
         for dev in devices {
             let is_gateway = gateway_node_id.as_deref() == Some(&dev.id);
-            let is_local = local_node_id.as_deref() == Some(&dev.id);
 
+            // Local interface is kept distinct from gateway device.
+            // If the device is the gateway, mark as NodeKind::Gateway.
+            // Otherwise, it is NodeKind::Device.
             let kind = if is_gateway {
                 NodeKind::Gateway
-            } else if is_local {
-                NodeKind::LocalInterface
             } else {
                 NodeKind::Device
             };
@@ -120,7 +90,7 @@ impl TopologyEngine {
             node.vendor = dev.vendor.clone();
             node.interface = dev.interface.clone().or_else(|| local_iface_name.clone());
 
-            // If node already exists (e.g. duplicate inputs), merge attributes
+            // If node already exists (e.g. duplicate inputs with same ID), merge attributes
             if let Some(existing) = graph.nodes.get_mut(&node.id) {
                 existing.ip_addresses.extend(node.ip_addresses);
                 existing.mac_addresses.extend(node.mac_addresses);
@@ -136,10 +106,11 @@ impl TopologyEngine {
             }
         }
 
-        // 4. Edges construction
+        // 5. Edges construction
         let mut new_edges = Vec::new();
 
         // A. Observed: LocalInterface -> Gateway (DefaultGateway)
+        // Justified by: Active OS kernel routing table default route.
         if let (Some(local_id), Some(gw_id), Some(gw_ip), Some(iface_name)) = (
             local_node_id.as_ref(),
             gateway_node_id.as_ref(),
@@ -162,7 +133,10 @@ impl TopologyEngine {
             new_edges.push(edge);
         }
 
-        // B. Observed: LocalInterface -> Discovered Device (BroadcastDomain)
+        // B. Observed: LocalInterface -> Discovered Device (L2Reachability)
+        // Justified by: Direct link-layer ARP/neighbor reply received on this interface.
+        // Caveat: Represents observed IP/MAC reachability on the local L2 broadcast domain,
+        // NOT physical cabling, switch-port wiring, or direct device-to-device links.
         if let (Some(local_id), Some(iface_name)) =
             (local_node_id.as_ref(), local_iface_name.as_ref())
         {
@@ -178,13 +152,15 @@ impl TopologyEngine {
 
                 if on_interface {
                     let evidence = vec![EdgeEvidence::new(
-                        "l2_broadcast_domain",
-                        format!("Device observed reachable on interface {iface_name}"),
+                        "l2_reachability",
+                        format!(
+                            "Device observed reachable on interface {iface_name} via link-layer probe (ARP/neighbor resolution)"
+                        ),
                     )];
                     let edge = TopologyEdge::new(
                         local_id.clone(),
                         node_id.clone(),
-                        EdgeType::BroadcastDomain,
+                        EdgeType::L2Reachability,
                         RelationKind::Observed,
                         Confidence::confirmed(),
                         evidence,
@@ -194,49 +170,8 @@ impl TopologyEngine {
             }
         }
 
-        // C. Inferred: Device -> Gateway (RoutesViaGateway)
-        // Subnet devices route outbound traffic through the default gateway
-        if let (Some(gw_id), Some(gw_ip), Some(subnet_net)) =
-            (gateway_node_id.as_ref(), gateway_ipv4, subnet)
-        {
-            for (node_id, node) in &graph.nodes {
-                if node_id == gw_id || local_node_id.as_deref() == Some(node_id) {
-                    continue;
-                }
-
-                let matching_ips: Vec<String> = node
-                    .ip_addresses
-                    .iter()
-                    .filter(|ip| match subnet_net {
-                        ipnet::IpNet::V4(v4_net) => v4_net.contains(*ip),
-                        _ => false,
-                    })
-                    .map(|ip| ip.to_string())
-                    .collect();
-
-                if !matching_ips.is_empty() {
-                    let evidence = vec![EdgeEvidence::new(
-                        "subnet_gateway_inference",
-                        format!(
-                            "Device IP(s) [{}] reside in subnet {} where default gateway is {}",
-                            matching_ips.join(", "),
-                            subnet_net,
-                            gw_ip
-                        ),
-                    )];
-
-                    let edge = TopologyEdge::new(
-                        node_id.clone(),
-                        gw_id.clone(),
-                        EdgeType::RoutesViaGateway,
-                        RelationKind::Inferred,
-                        Confidence::new(0.80)?,
-                        evidence,
-                    );
-                    new_edges.push(edge);
-                }
-            }
-        }
+        // Note: No device-to-gateway links are inferred from subnet membership.
+        // Shared subnet membership does not establish forwarding topology or direct links.
 
         for edge in new_edges {
             if !graph.edges.contains_key(&edge.id) {
@@ -244,7 +179,7 @@ impl TopologyEngine {
             }
         }
 
-        // 5. Final graph validation
+        // 6. Final graph validation
         graph.validate()?;
 
         Ok(graph)

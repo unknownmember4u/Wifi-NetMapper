@@ -435,8 +435,7 @@ fn print_topology_summary(graph: &TopologyGraph) {
             };
             let type_str = match edge.edge_type {
                 topology::EdgeType::DefaultGateway => "DefaultGateway",
-                topology::EdgeType::BroadcastDomain => "BroadcastDomain",
-                topology::EdgeType::RoutesViaGateway => "RoutesViaGateway",
+                topology::EdgeType::L2Reachability => "L2Reachability",
             };
             let conf_pct = format!("{:.0}%", edge.confidence.value() * 100.0);
 

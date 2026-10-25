@@ -88,7 +88,7 @@ mod tests {
         );
         assert!(iface_node.mac_addresses.contains("90:0F:0C:1C:D0:7B"));
 
-        // No gateway node manufactured because gateway was not discovered
+        // No gateway node manufactured because gateway was not discovered in devices
         assert_eq!(graph.edges.len(), 0);
         assert!(graph.validate().is_ok());
     }
@@ -137,7 +137,7 @@ mod tests {
 
         // Edges:
         // 1. Observed DefaultGateway edge from interface:wlan0 to gateway
-        // 2. Observed BroadcastDomain edge from interface:wlan0 to gateway
+        // 2. Observed L2Reachability edge from interface:wlan0 to gateway
         let default_gw_edge = graph
             .edges
             .get("interface:wlan0->mac:00:11:22:aa:bb:cc:defaultgateway")
@@ -151,12 +151,21 @@ mod tests {
         assert_eq!(default_gw_edge.confidence.value(), 1.0);
         assert_eq!(default_gw_edge.evidence[0].source, "kernel_routing_table");
 
+        let l2_edge = graph
+            .edges
+            .get("interface:wlan0->mac:00:11:22:aa:bb:cc:l2reachability")
+            .unwrap();
+        assert_eq!(l2_edge.edge_type, EdgeType::L2Reachability);
+        assert_eq!(l2_edge.relation, RelationKind::Observed);
+        assert_eq!(l2_edge.confidence.value(), 1.0);
+        assert_eq!(l2_edge.evidence[0].source, "l2_reachability");
+
         assert!(graph.validate().is_ok());
     }
 
-    // 5. Inferred routes-via gateway relationship with explicit evidence and confidence
+    // 5. Shared subnet membership does NOT create device-to-gateway links
     #[test]
-    fn test_05_inferred_routes_via_with_evidence() {
+    fn test_05_shared_subnet_does_not_create_gateway_edge() {
         let ctx = mock_context(
             "wlan0",
             "AA:BB:CC:11:22:33",
@@ -182,22 +191,28 @@ mod tests {
         let client_node = graph.nodes.get("mac:00:11:22:00:00:99").unwrap();
         assert_eq!(client_node.kind, NodeKind::Device);
 
-        // Inferred edge from client to gateway
-        let inferred_edge = graph
+        // Crucial test requirement: No device-to-gateway edge inferred from subnet sharing!
+        for (edge_id, edge) in &graph.edges {
+            assert!(
+                !(edge.source == "mac:00:11:22:00:00:99" && edge.target == "mac:00:11:22:00:00:01"),
+                "Device in same subnet must not receive an edge to gateway: found {edge_id}"
+            );
+        }
+
+        // Client only has L2Reachability from local interface
+        let client_edge = graph
             .edges
-            .get("mac:00:11:22:00:00:99->mac:00:11:22:00:00:01:routesviagateway")
+            .get("interface:wlan0->mac:00:11:22:00:00:99:l2reachability")
             .unwrap();
-        assert_eq!(inferred_edge.edge_type, EdgeType::RoutesViaGateway);
-        assert_eq!(inferred_edge.relation, RelationKind::Inferred);
-        assert_eq!(inferred_edge.confidence.level(), ConfidenceLevel::High);
-        assert!((inferred_edge.confidence.value() - 0.80).abs() < 1e-4);
-        assert_eq!(inferred_edge.evidence[0].source, "subnet_gateway_inference");
-        assert!(inferred_edge.evidence[0].detail.contains("10.0.0.99"));
+        assert_eq!(client_edge.edge_type, EdgeType::L2Reachability);
+        assert_eq!(client_edge.relation, RelationKind::Observed);
+        assert_eq!(client_edge.confidence.value(), 1.0);
+        assert_eq!(client_edge.evidence[0].source, "l2_reachability");
 
         assert!(graph.validate().is_ok());
     }
 
-    // 6. Insufficient evidence: device outside subnet does not get inferred gateway link
+    // 6. Insufficient evidence: device outside subnet or no IP preserves uncertainty
     #[test]
     fn test_06_insufficient_evidence_preserves_uncertainty() {
         let ctx = mock_context(
@@ -212,13 +227,11 @@ mod tests {
             Some(Ipv4Addr::new(10, 0, 0, 1)),
             Some("00:11:22:00:00:01"),
         );
-        // Device with foreign IP outside subnet 10.0.0.0/24
         let foreign_dev = make_test_device(
             "mac:00:11:22:00:00:EE",
             Some(Ipv4Addr::new(192, 168, 99, 10)),
             Some("00:11:22:00:00:EE"),
         );
-        // Device with no IP at all
         let no_ip_dev = make_test_device("mac:00:11:22:00:00:FF", None, Some("00:11:22:00:00:FF"));
 
         let engine = TopologyEngine::new();
@@ -226,17 +239,13 @@ mod tests {
             .build(Some(&ctx), &[gw_dev, foreign_dev, no_ip_dev])
             .unwrap();
 
-        // Foreign and No-IP devices must NOT have RoutesViaGateway edges
-        assert!(
-            !graph
-                .edges
-                .contains_key("mac:00:11:22:00:00:ee->mac:00:11:22:00:00:01:routesviagateway")
-        );
-        assert!(
-            !graph
-                .edges
-                .contains_key("mac:00:11:22:00:00:ff->mac:00:11:22:00:00:01:routesviagateway")
-        );
+        // No manufactured device-to-gateway edges exist
+        for (edge_id, edge) in &graph.edges {
+            assert!(
+                edge.target != "mac:00:11:22:00:00:01" || edge.source == "interface:wlan0",
+                "Only local interface can have DefaultGateway to gateway, found {edge_id}"
+            );
+        }
 
         assert!(graph.validate().is_ok());
     }
@@ -315,7 +324,7 @@ mod tests {
         let edge = TopologyEdge::new(
             "node:1",
             "node:2",
-            EdgeType::BroadcastDomain,
+            EdgeType::L2Reachability,
             RelationKind::Observed,
             Confidence::confirmed(),
             vec![],
@@ -326,7 +335,7 @@ mod tests {
         assert_eq!(
             err,
             Err(TopologyError::DanglingEdge {
-                edge_id: "node:1->node:2:broadcastdomain".to_string(),
+                edge_id: "node:1->node:2:l2reachability".to_string(),
                 node_id: "node:2".to_string(),
             })
         );
@@ -354,7 +363,7 @@ mod tests {
         let edge = TopologyEdge::new(
             "node:1",
             "node:1",
-            EdgeType::BroadcastDomain,
+            EdgeType::L2Reachability,
             RelationKind::Observed,
             Confidence::confirmed(),
             vec![],
@@ -364,7 +373,7 @@ mod tests {
         assert_eq!(
             graph.validate(),
             Err(TopologyError::InvalidSelfEdge(
-                "node:1->node:1:broadcastdomain".to_string(),
+                "node:1->node:1:l2reachability".to_string(),
                 "node:1".to_string(),
             ))
         );
@@ -387,9 +396,9 @@ mod tests {
         ));
     }
 
-    // 13. Unification of local interface with discovered device
+    // 13. Local interface is kept distinct from gateway device; authoritative Phase 3 device ID is reused
     #[test]
-    fn test_13_local_interface_unified_with_discovered_device() {
+    fn test_13_local_interface_distinct_from_gateway() {
         let ctx = mock_context(
             "wlan0",
             "90:0F:0C:1C:D0:7B",
@@ -397,20 +406,34 @@ mod tests {
             Ipv4Addr::new(10, 144, 218, 1),
             24,
         );
-        // The host itself was discovered in ARP/Neighbor cache
-        let host_dev = make_test_device(
-            "mac:90:0f:0c:1c:d0:7b",
-            Some(Ipv4Addr::new(10, 144, 218, 18)),
-            Some("90:0f:0c:1c:d0:7b"),
+        let gw_dev = make_test_device(
+            "mac:00:11:22:aa:bb:cc",
+            Some(Ipv4Addr::new(10, 144, 218, 1)),
+            Some("00:11:22:aa:bb:cc"),
         );
 
         let engine = TopologyEngine::new();
-        let graph = engine.build(Some(&ctx), &[host_dev]).unwrap();
+        let graph = engine.build(Some(&ctx), &[gw_dev]).unwrap();
 
-        // Should NOT create separate interface:wlan0 and mac:90:0f:0c:1c:d0:7b
-        assert_eq!(graph.nodes.len(), 1);
-        let node = graph.nodes.get("mac:90:0f:0c:1c:d0:7b").unwrap();
-        assert_eq!(node.kind, NodeKind::LocalInterface);
+        // Local interface and gateway device must remain distinct nodes
+        assert_eq!(graph.nodes.len(), 2);
+
+        let local_node = graph.nodes.get("interface:wlan0").unwrap();
+        assert_eq!(local_node.kind, NodeKind::LocalInterface);
+        assert_eq!(local_node.id, "interface:wlan0");
+
+        let gw_node = graph.nodes.get("mac:00:11:22:aa:bb:cc").unwrap();
+        assert_eq!(gw_node.kind, NodeKind::Gateway);
+        assert_eq!(gw_node.id, "mac:00:11:22:aa:bb:cc");
+
+        // Exactly one gateway node exists
+        let gateway_nodes: Vec<_> = graph
+            .nodes
+            .values()
+            .filter(|n| n.kind == NodeKind::Gateway)
+            .collect();
+        assert_eq!(gateway_nodes.len(), 1);
+
         assert!(graph.validate().is_ok());
     }
 }
