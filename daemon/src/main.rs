@@ -7,6 +7,7 @@ use scanner::interface::{InterfaceState, get_active_network_context, get_interfa
 use scanner::neighbor::NeighborDiscovery;
 use std::error::Error;
 use std::path::PathBuf;
+use topology::{TopologyEngine, TopologyGraph};
 use tracing::{Level, info, warn};
 use tracing_subscriber::FmtSubscriber;
 
@@ -31,6 +32,8 @@ enum Commands {
     Network,
     /// Discover devices, fingerprint them, and persist results
     Scan,
+    /// Build and display the network topology graph
+    Topology,
     /// List all previously persisted devices
     Devices,
 }
@@ -230,6 +233,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                 }
             }
+
+            let topology_engine = TopologyEngine::new();
+            let topo_graph = topology_engine.build(Some(&ctx), &final_devices)?;
+            print_topology_summary(&topo_graph);
         }
 
         Commands::Devices => {
@@ -294,7 +301,153 @@ async fn main() -> Result<(), Box<dyn Error>> {
             println!();
             println!("Total: {} device(s)", devices.len());
         }
+
+        Commands::Topology => {
+            info!("Detecting active network context...");
+            let ctx = get_active_network_context()?;
+            println!("NETWORK");
+            println!("────────────────────────────────────");
+            println!("Interface : {}", ctx.interface.name);
+            println!("Address   : {}", ctx.address);
+            println!("Gateway   : {}", ctx.gateway);
+            println!("Network   : {}", ctx.network);
+            println!();
+
+            println!("Running discovery...");
+            let config = DiscoveryConfig::default();
+            let mut orchestrator = DiscoveryOrchestrator::new();
+            if config.arp_enabled {
+                orchestrator.add_method(Box::new(ArpDiscovery));
+            }
+            if config.icmp_enabled {
+                orchestrator.add_method(Box::new(IcmpDiscovery));
+            }
+            if config.neighbor_enabled {
+                orchestrator.add_method(Box::new(NeighborDiscovery));
+            }
+
+            let observations = orchestrator.run(&ctx, &config).await;
+            let interface_name = Some(ctx.interface.name.clone());
+            let correlated_devices =
+                scanner::correlation::CorrelationEngine::correlate(observations, interface_name);
+
+            let fingerprint_engine = fingerprint::FingerprintEngine::new();
+            let final_devices = fingerprint_engine
+                .fingerprint_devices(correlated_devices)
+                .await;
+
+            let topology_engine = TopologyEngine::new();
+            let topo_graph = topology_engine.build(Some(&ctx), &final_devices)?;
+            print_topology_summary(&topo_graph);
+        }
     }
 
     Ok(())
+}
+
+fn print_topology_summary(graph: &TopologyGraph) {
+    println!("\nTOPOLOGY GRAPH");
+    println!("──────────────────────────────────────────────────────────────────────────");
+    let mut gw_count = 0;
+    let mut iface_count = 0;
+    let mut dev_count = 0;
+    for node in graph.nodes.values() {
+        match node.kind {
+            topology::NodeKind::Gateway => gw_count += 1,
+            topology::NodeKind::LocalInterface => iface_count += 1,
+            topology::NodeKind::Device => dev_count += 1,
+        }
+    }
+
+    let mut obs_count = 0;
+    let mut inf_count = 0;
+    for edge in graph.edges.values() {
+        match edge.relation {
+            topology::RelationKind::Observed => obs_count += 1,
+            topology::RelationKind::Inferred => inf_count += 1,
+        }
+    }
+
+    println!(
+        "Nodes: {} ({} Gateway, {} Local Interface, {} Device)",
+        graph.nodes.len(),
+        gw_count,
+        iface_count,
+        dev_count
+    );
+    println!(
+        "Edges: {} ({} Observed, {} Inferred)",
+        graph.edges.len(),
+        obs_count,
+        inf_count
+    );
+    println!();
+
+    if !graph.nodes.is_empty() {
+        println!(
+            "{:<25} {:<16} {:<18} {:<18} HOSTNAME(s)",
+            "NODE ID", "KIND", "IP(s)", "MAC(s)"
+        );
+        println!("{}", "─".repeat(95));
+        for node in graph.nodes.values() {
+            let kind_str = match node.kind {
+                topology::NodeKind::Gateway => "Gateway",
+                topology::NodeKind::LocalInterface => "LocalInterface",
+                topology::NodeKind::Device => "Device",
+            };
+            let ips = node
+                .ip_addresses
+                .iter()
+                .map(|ip| ip.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            let macs = node
+                .mac_addresses
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",");
+            let hostnames = node.hostnames.iter().cloned().collect::<Vec<_>>().join(",");
+
+            let ips_str = if ips.is_empty() { "-" } else { &ips };
+            let macs_str = if macs.is_empty() { "-" } else { &macs };
+            let hostnames_str = if hostnames.is_empty() {
+                "-"
+            } else {
+                &hostnames
+            };
+
+            println!(
+                "{:<25} {:<16} {:<18} {:<18} {}",
+                node.id, kind_str, ips_str, macs_str, hostnames_str
+            );
+        }
+        println!();
+    }
+
+    if !graph.edges.is_empty() {
+        println!("{:<11} {:<18} {:<6} RELATIONSHIP", "STATUS", "TYPE", "CONF");
+        println!("{}", "─".repeat(95));
+        for edge in graph.edges.values() {
+            let status_str = match edge.relation {
+                topology::RelationKind::Observed => "[OBSERVED]",
+                topology::RelationKind::Inferred => "[INFERRED]",
+            };
+            let type_str = match edge.edge_type {
+                topology::EdgeType::DefaultGateway => "DefaultGateway",
+                topology::EdgeType::BroadcastDomain => "BroadcastDomain",
+                topology::EdgeType::RoutesViaGateway => "RoutesViaGateway",
+            };
+            let conf_pct = format!("{:.0}%", edge.confidence.value() * 100.0);
+
+            println!(
+                "{:<11} {:<18} {:<6} {} -> {}",
+                status_str, type_str, conf_pct, edge.source, edge.target
+            );
+            for ev in &edge.evidence {
+                println!("            ↳ Evidence: {} ({})", ev.detail, ev.source);
+            }
+        }
+        println!();
+    }
 }
