@@ -62,6 +62,10 @@ enum Commands {
         /// Maximum number of events to show (default: 50)
         #[arg(long, default_value = "50")]
         limit: usize,
+
+        /// Show only semantic state change events, excluding raw audit observations
+        #[arg(long)]
+        changes_only: bool,
     },
 }
 
@@ -441,11 +445,18 @@ async fn main() -> Result<(), Box<dyn Error>> {
             println!("Monitor terminated.");
         }
 
-        Commands::Events { device, limit } => {
+        Commands::Events {
+            device,
+            limit,
+            changes_only,
+        } => {
             let db_path = cli.db.clone().unwrap_or_else(default_db_path);
             println!("MONITORING EVENTS");
             println!("──────────────────────────────────────────────────────────────────────────");
             println!("Database  : {}", db_path.display());
+            if *changes_only {
+                println!("Filter    : State changes only (excluding raw audit observations)");
+            }
             println!();
 
             let store = match DeviceStore::open(&db_path) {
@@ -462,22 +473,39 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 store.list_all_events(*limit)?
             };
 
+            let events: Vec<_> = if *changes_only {
+                events
+                    .into_iter()
+                    .filter(|ev| ev.event_type != "observed")
+                    .collect()
+            } else {
+                events
+            };
+
             if events.is_empty() {
-                println!("No events recorded yet.");
+                println!("No matching events recorded yet.");
                 return Ok(());
             }
 
             println!(
-                "{:<23} {:<22} {:<24} METADATA",
+                "{:<23} {:<28} {:<24} METADATA",
                 "TIMESTAMP", "EVENT TYPE", "DEVICE ID"
             );
-            println!("{}", "─".repeat(95));
+            println!("{}", "─".repeat(100));
             for ev in &events {
                 let ts_str = format_timestamp_utc(ev.timestamp_ms);
                 let dev_id = ev.device_id.as_deref().unwrap_or("-");
+                let ev_label = match ev.event_type.as_str() {
+                    "device_first_observed" => "[CHANGE] First Observed",
+                    "device_reobserved" => "[CHANGE] Reobserved",
+                    "device_changed" => "[CHANGE] Attributes Changed",
+                    "device_offline" => "[CHANGE] Offline",
+                    "observed" => "[AUDIT] Raw Observation",
+                    other => other,
+                };
                 println!(
-                    "{:<23} {:<22} {:<24} {}",
-                    ts_str, ev.event_type, dev_id, ev.metadata_json
+                    "{:<23} {:<28} {:<24} {}",
+                    ts_str, ev_label, dev_id, ev.metadata_json
                 );
             }
         }

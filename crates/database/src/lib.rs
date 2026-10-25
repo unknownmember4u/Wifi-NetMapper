@@ -112,11 +112,25 @@ impl DeviceStore {
     // Upsert a device and its addresses (single transaction)
     // -----------------------------------------------------------------------
 
-    /// Persist a `Device` produced by the fingerprinting pipeline.
+    /// Upsert a device's identity, metadata, and IP/MAC associations
+    /// into the `devices` and `addresses` tables without generating an `observed` audit event.
+    /// Used by live monitoring to refresh timestamps without polluting the events table.
+    pub fn upsert_device_record(&mut self, device: &Device) -> DbResult<()> {
+        self.upsert_device_internal(device, false)
+    }
+
+    /// Upsert multiple device records without generating `observed` audit events.
+    pub fn upsert_device_records(&mut self, devices: &[Device]) -> Vec<DbResult<()>> {
+        devices
+            .iter()
+            .map(|d| self.upsert_device_record(d))
+            .collect()
+    }
+
+    /// Upsert a device from a fingerprinting/scan pass.
     ///
     /// Semantics:
-    /// - If the device ID is new, INSERT it.
-    /// - If it already exists, update vendor, hostnames, status;
+    /// - If the device exists: update vendor, hostnames, status;
     ///   keep the earlier `first_seen` and take the later `last_seen`.
     /// - Hostnames from existing records are unioned with new ones so that
     ///   conflicting or progressive hostname discoveries are preserved.
@@ -124,6 +138,21 @@ impl DeviceStore {
     ///   `first_seen` is never made later; duplicate rows are never created.
     /// - An `observed` event is inserted for auditing.
     pub fn upsert_device(&mut self, device: &Device) -> DbResult<()> {
+        self.upsert_device_internal(device, true)
+    }
+
+    /// Persist all devices from a fingerprinting pass.
+    /// Failures for individual devices are reported individually
+    /// (other devices still get written).
+    pub fn upsert_devices(&mut self, devices: &[Device]) -> Vec<DbResult<()>> {
+        devices.iter().map(|d| self.upsert_device(d)).collect()
+    }
+
+    fn upsert_device_internal(
+        &mut self,
+        device: &Device,
+        record_audit_event: bool,
+    ) -> DbResult<()> {
         let row = DeviceRow::from_device(device)?;
         let tx = self.conn.transaction()?;
 
@@ -195,27 +224,22 @@ impl DeviceStore {
             )?;
         }
 
-        // Record an observed event
-        let meta = serde_json::json!({
-            "ip_count": device.ip_addresses.len(),
-            "mac_count": device.mac_addresses.len(),
-            "vendor": device.vendor,
-        });
-        tx.execute(
-            r#"INSERT INTO events (device_id, event_type, timestamp, metadata)
-               VALUES (?1, 'observed', ?2, ?3)"#,
-            params![row.id, row.last_seen_ms, serde_json::to_string(&meta)?,],
-        )?;
+        // Record a generic 'observed' audit event if requested (e.g. manual scan passes)
+        if record_audit_event {
+            let meta = serde_json::json!({
+                "ip_count": device.ip_addresses.len(),
+                "mac_count": device.mac_addresses.len(),
+                "vendor": device.vendor,
+            });
+            tx.execute(
+                r#"INSERT INTO events (device_id, event_type, timestamp, metadata)
+                   VALUES (?1, 'observed', ?2, ?3)"#,
+                params![row.id, row.last_seen_ms, serde_json::to_string(&meta)?,],
+            )?;
+        }
 
         tx.commit()?;
         Ok(())
-    }
-
-    /// Persist all devices from a fingerprinting pass.
-    /// Failures for individual devices are reported individually
-    /// (other devices still get written).
-    pub fn upsert_devices(&mut self, devices: &[Device]) -> Vec<DbResult<()>> {
-        devices.iter().map(|d| self.upsert_device(d)).collect()
     }
 
     // -----------------------------------------------------------------------

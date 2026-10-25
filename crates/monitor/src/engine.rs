@@ -45,8 +45,9 @@ impl MonitorEngine {
         store: &mut DeviceStore,
         timestamp_ms: i64,
     ) -> DbResult<Vec<MonitoringEvent>> {
-        // Ensure active devices are upserted into devices table for foreign-key integrity
-        let _ = store.upsert_devices(observed_devices);
+        // Ensure active devices are upserted into devices and addresses tables for foreign-key integrity
+        // and timestamp freshness without generating generic 'observed' audit events.
+        let _ = store.upsert_device_records(observed_devices);
 
         let events = self.process_scan(observed_devices, diagnostics, timestamp_ms);
         for event in &events {

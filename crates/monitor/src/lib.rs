@@ -260,12 +260,15 @@ mod tests {
             .unwrap();
         assert_eq!(events.len(), 1);
 
-        // Query events from SQLite
+        // Query events from SQLite: exactly 1 semantic event must be stored, no duplicate 'observed'
         let rows = store.list_events("mac:aa:bb:cc:dd:ee:ff", 10).unwrap();
-        let first_obs = rows
-            .iter()
-            .find(|r| r.event_type == "device_first_observed")
-            .expect("Expected device_first_observed event");
+        assert_eq!(
+            rows.len(),
+            1,
+            "Only semantic event should be persisted, no duplicate generic observed rows"
+        );
+        let first_obs = &rows[0];
+        assert_eq!(first_obs.event_type, "device_first_observed");
         assert_eq!(first_obs.timestamp_ms, 1_234_567);
         assert_eq!(
             first_obs.device_id.as_deref(),
@@ -332,5 +335,70 @@ mod tests {
         // Ensure task completes within reasonable time without hanging
         let result = tokio::time::timeout(Duration::from_secs(1), handle).await;
         assert!(result.is_ok(), "Monitor task failed to shut down promptly");
+    }
+
+    // 9. Unchanged snapshots do not generate duplicate persisted monitoring events;
+    // genuine attribute changes produce exactly one persisted change event.
+    #[test]
+    fn test_09_unchanged_snapshots_do_not_generate_duplicate_persisted_events() {
+        let mut store = DeviceStore::open_in_memory().unwrap();
+        let config = MonitorConfig::default();
+        let mut engine = MonitorEngine::new(config);
+
+        let mut dev1 = make_test_device(
+            "mac:11:22:33:44:55:66",
+            Some(Ipv4Addr::new(192, 168, 1, 50)),
+            Some("11:22:33:44:55:66"),
+        );
+        dev1.hostnames.insert("printer.local".to_string());
+        let diag = ScanDiagnostics::default();
+
+        // Pass 1: First observation generates exactly 1 device_first_observed event
+        let ev1 = engine
+            .process_and_persist(std::slice::from_ref(&dev1), &diag, &mut store, 1_000_000)
+            .unwrap();
+        assert_eq!(ev1.len(), 1);
+        assert_eq!(ev1[0].event_type, MonitoringEventType::DeviceFirstObserved);
+
+        let persisted1 = store.list_events("mac:11:22:33:44:55:66", 10).unwrap();
+        assert_eq!(persisted1.len(), 1);
+        assert_eq!(persisted1[0].event_type, "device_first_observed");
+
+        // Pass 2: Identical snapshot (same device, same IP, same hostname)
+        let ev2 = engine
+            .process_and_persist(std::slice::from_ref(&dev1), &diag, &mut store, 1_005_000)
+            .unwrap();
+        assert_eq!(ev2.len(), 0, "Unchanged snapshot must generate 0 events");
+
+        let persisted2 = store.list_events("mac:11:22:33:44:55:66", 10).unwrap();
+        assert_eq!(
+            persisted2.len(),
+            1,
+            "Persisted events count must remain 1 after identical second scan"
+        );
+
+        // Pass 3: Genuine attribute change (device gets a new hostname and secondary IP)
+        let mut dev2 = dev1.clone();
+        dev2.hostnames.insert("office-printer.local".to_string());
+        dev2.ip_addresses.insert(Ipv4Addr::new(192, 168, 1, 51));
+
+        let ev3 = engine
+            .process_and_persist(std::slice::from_ref(&dev2), &diag, &mut store, 1_010_000)
+            .unwrap();
+        assert_eq!(
+            ev3.len(),
+            1,
+            "Attribute change must generate exactly 1 event"
+        );
+        assert_eq!(ev3[0].event_type, MonitoringEventType::DeviceChanged);
+
+        let persisted3 = store.list_events("mac:11:22:33:44:55:66", 10).unwrap();
+        assert_eq!(
+            persisted3.len(),
+            2,
+            "Persisted events count must now be 2 (first_observed + changed)"
+        );
+        assert_eq!(persisted3[0].event_type, "device_changed");
+        assert_eq!(persisted3[1].event_type, "device_first_observed");
     }
 }

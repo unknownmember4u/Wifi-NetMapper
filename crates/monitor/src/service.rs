@@ -139,10 +139,7 @@ impl LiveMonitor {
                     // Open store and persist devices + events
                     match DeviceStore::open(&self.db_path) {
                         Ok(mut store) => {
-                            // Upsert active devices
-                            let _ = store.upsert_devices(&devices);
-
-                            // Process events and persist
+                            // Process events and persist (upserts device records safely without duplicate audit rows)
                             match engine.process_and_persist(
                                 &devices,
                                 &diagnostics,
