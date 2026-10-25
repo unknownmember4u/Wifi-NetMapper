@@ -37,10 +37,17 @@ impl TopologyEngine {
 
         let local_iface_name = context.map(|ctx| ctx.interface.name.clone());
         let local_iface_mac = context.and_then(|ctx| ctx.interface.mac.clone());
-        let local_iface_ip = context.and_then(|ctx| match ctx.address.addr() {
-            IpAddr::V4(v4) => Some(v4),
-            _ => None,
-        });
+        let mut local_iface_ips = std::collections::BTreeSet::new();
+        if let Some(ctx) = context {
+            if let IpAddr::V4(v4) = ctx.address.addr() {
+                local_iface_ips.insert(v4);
+            }
+            for net in &ctx.interface.ipv4 {
+                if let IpAddr::V4(v4) = net.addr() {
+                    local_iface_ips.insert(v4);
+                }
+            }
+        }
 
         // 2. Identify which device (if any) represents the gateway.
         // We reuse its authoritative Phase 3 device ID and create only one gateway node.
@@ -59,9 +66,7 @@ impl TopologyEngine {
         if let Some(ref iface_name) = local_iface_name {
             let iface_id = format!("interface:{iface_name}");
             let mut node = TopologyNode::new(iface_id.clone(), NodeKind::LocalInterface);
-            if let Some(ip) = local_iface_ip {
-                node.ip_addresses.insert(ip);
-            }
+            node.ip_addresses = local_iface_ips.clone();
             if let Some(ref mac) = local_iface_mac {
                 node.mac_addresses.insert(mac.clone());
             }
@@ -73,6 +78,54 @@ impl TopologyEngine {
         // 4. Populate discovered devices (deduplicating by device ID)
         for dev in devices {
             let is_gateway = gateway_node_id.as_deref() == Some(&dev.id);
+
+            // Check if this device observation corresponds to the local scanning interface/host.
+            // A device represents the local interface if:
+            // - It matches the gateway node ID (in which case it is the gateway, not local interface),
+            // - Otherwise, any of its IPs match the local interface IPv4 addresses, or its MAC
+            //   matches the local interface MAC.
+            let is_local = if is_gateway {
+                false
+            } else if let Some(ref local_id) = local_node_id {
+                if dev.id == *local_id {
+                    true
+                } else {
+                    let matches_ip = dev
+                        .ip_addresses
+                        .iter()
+                        .any(|ip| local_iface_ips.contains(ip));
+                    let matches_mac = local_iface_mac.as_ref().is_some_and(|l_mac| {
+                        dev.mac_addresses
+                            .iter()
+                            .any(|m| m.eq_ignore_ascii_case(l_mac))
+                            || dev.id.eq_ignore_ascii_case(&format!("mac:{l_mac}"))
+                    });
+                    matches_ip || matches_mac
+                }
+            } else {
+                false
+            };
+
+            // If the observation represents the local scanning interface, merge its discovered
+            // metadata (e.g. hostnames, additional addresses, vendor) directly into the
+            // LocalInterface node instead of manufacturing a separate remote-device node.
+            if is_local {
+                if let Some(ref local_id) = local_node_id
+                    && let Some(local_node) = graph.nodes.get_mut(local_id)
+                {
+                    local_node
+                        .ip_addresses
+                        .extend(dev.ip_addresses.iter().cloned());
+                    local_node
+                        .mac_addresses
+                        .extend(dev.mac_addresses.iter().cloned());
+                    local_node.hostnames.extend(dev.hostnames.iter().cloned());
+                    if local_node.vendor.is_none() {
+                        local_node.vendor = dev.vendor.clone();
+                    }
+                }
+                continue;
+            }
 
             // Local interface is kept distinct from gateway device.
             // If the device is the gateway, mark as NodeKind::Gateway.

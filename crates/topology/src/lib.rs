@@ -434,6 +434,158 @@ mod tests {
             .collect();
         assert_eq!(gateway_nodes.len(), 1);
 
+        // DefaultGateway edge to gateway remains intact
+        let default_gw_edge = graph
+            .edges
+            .get("interface:wlan0->mac:00:11:22:aa:bb:cc:defaultgateway")
+            .unwrap();
+        assert_eq!(default_gw_edge.edge_type, EdgeType::DefaultGateway);
+        assert_eq!(default_gw_edge.relation, RelationKind::Observed);
+
+        assert!(graph.validate().is_ok());
+    }
+
+    // 14. Regression: Local host observations (both with and without MAC) do NOT create duplicate nodes
+    #[test]
+    fn test_14_local_host_observations_not_duplicated_as_remote_devices() {
+        let ctx = mock_context(
+            "wlan0",
+            "90:0F:0C:1C:D0:7B",
+            Ipv4Addr::new(10, 144, 218, 18),
+            Ipv4Addr::new(10, 144, 218, 1),
+            24,
+        );
+
+        // Device A: Local interface IP observed without MAC (IP-only temporary device)
+        let mut local_dev_no_mac = make_test_device(
+            "ip:10.144.218.18",
+            Some(Ipv4Addr::new(10, 144, 218, 18)),
+            None,
+        );
+        local_dev_no_mac.hostnames.insert("Anonymous".to_string());
+
+        // Device B: Local interface IP observed with MAC
+        let mut local_dev_with_mac = make_test_device(
+            "mac:90:0f:0c:1c:d0:7b",
+            Some(Ipv4Addr::new(10, 144, 218, 18)),
+            Some("90:0F:0C:1C:D0:7B"),
+        );
+        local_dev_with_mac
+            .hostnames
+            .insert("my-laptop.local".to_string());
+
+        // Gateway device
+        let gw_dev = make_test_device(
+            "mac:d2:df:69:52:1a:60",
+            Some(Ipv4Addr::new(10, 144, 218, 1)),
+            Some("d2:df:69:52:1a:60"),
+        );
+
+        // Another legitimate remote device
+        let remote_dev = make_test_device(
+            "mac:00:11:22:33:44:55",
+            Some(Ipv4Addr::new(10, 144, 218, 50)),
+            Some("00:11:22:33:44:55"),
+        );
+
+        let engine = TopologyEngine::new();
+        let graph = engine
+            .build(
+                Some(&ctx),
+                &[local_dev_no_mac, local_dev_with_mac, gw_dev, remote_dev],
+            )
+            .unwrap();
+
+        // 1. Graph must only have 3 nodes: LocalInterface, Gateway, and the one remote Device.
+        // It must NOT contain separate nodes for ip:10.144.218.18 or mac:90:0f:0c:1c:d0:7b.
+        assert_eq!(
+            graph.nodes.len(),
+            3,
+            "Expected exactly 3 nodes, found: {:?}",
+            graph.nodes.keys()
+        );
+        assert!(!graph.nodes.contains_key("ip:10.144.218.18"));
+        assert!(!graph.nodes.contains_key("mac:90:0f:0c:1c:d0:7b"));
+
+        // 2. The LocalInterface node must have absorbed the discovered hostnames
+        let local_node = graph.nodes.get("interface:wlan0").unwrap();
+        assert_eq!(local_node.kind, NodeKind::LocalInterface);
+        assert!(local_node.hostnames.contains("Anonymous"));
+        assert!(local_node.hostnames.contains("my-laptop.local"));
+        assert!(
+            local_node
+                .ip_addresses
+                .contains(&Ipv4Addr::new(10, 144, 218, 18))
+        );
+        assert!(local_node.mac_addresses.contains("90:0F:0C:1C:D0:7B"));
+
+        // 3. Exactly one gateway node exists and reuses its Phase 3 device ID
+        let gw_node = graph.nodes.get("mac:d2:df:69:52:1a:60").unwrap();
+        assert_eq!(gw_node.kind, NodeKind::Gateway);
+
+        // 4. Remote device exists
+        let remote_node = graph.nodes.get("mac:00:11:22:33:44:55").unwrap();
+        assert_eq!(remote_node.kind, NodeKind::Device);
+
+        // 5. No L2Reachability edge must target the local host or local interface
+        for (edge_id, edge) in &graph.edges {
+            assert!(
+                edge.target != "interface:wlan0"
+                    && edge.target != "ip:10.144.218.18"
+                    && edge.target != "mac:90:0f:0c:1c:d0:7b",
+                "Local host must never be target of an edge: found {edge_id}"
+            );
+        }
+
+        // 6. Legitimate edges remain intact:
+        // - DefaultGateway: interface:wlan0 -> mac:d2:df:69:52:1a:60
+        // - L2Reachability: interface:wlan0 -> mac:d2:df:69:52:1a:60
+        // - L2Reachability: interface:wlan0 -> mac:00:11:22:33:44:55
+        assert_eq!(graph.edges.len(), 3);
+        assert!(
+            graph
+                .edges
+                .contains_key("interface:wlan0->mac:d2:df:69:52:1a:60:defaultgateway")
+        );
+        assert!(
+            graph
+                .edges
+                .contains_key("interface:wlan0->mac:d2:df:69:52:1a:60:l2reachability")
+        );
+        assert!(
+            graph
+                .edges
+                .contains_key("interface:wlan0->mac:00:11:22:33:44:55:l2reachability")
+        );
+
+        assert!(graph.validate().is_ok());
+    }
+
+    // 15. Regression: IP-only local observation alone does not duplicate node
+    #[test]
+    fn test_15_local_ip_only_observation_does_not_duplicate_node() {
+        let ctx = mock_context(
+            "wlan0",
+            "90:0F:0C:1C:D0:7B",
+            Ipv4Addr::new(10, 144, 218, 18),
+            Ipv4Addr::new(10, 144, 218, 1),
+            24,
+        );
+
+        let local_dev_no_mac = make_test_device(
+            "ip:10.144.218.18",
+            Some(Ipv4Addr::new(10, 144, 218, 18)),
+            None,
+        );
+
+        let engine = TopologyEngine::new();
+        let graph = engine.build(Some(&ctx), &[local_dev_no_mac]).unwrap();
+
+        // Exactly 1 node: interface:wlan0, 0 edges
+        assert_eq!(graph.nodes.len(), 1);
+        assert!(graph.nodes.contains_key("interface:wlan0"));
+        assert!(!graph.nodes.contains_key("ip:10.144.218.18"));
+        assert_eq!(graph.edges.len(), 0);
         assert!(graph.validate().is_ok());
     }
 }
