@@ -200,16 +200,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
             println!();
             println!("Total observations: {}", observations.len());
 
-            let interface_name = Some(ctx.interface.name.clone());
-            let correlated_devices = scanner::correlation::CorrelationEngine::correlate(
-                observations.clone(),
-                interface_name,
-            );
+            let remote_devices = correlate_remote_devices(&ctx, observations);
 
             let fingerprint_engine = fingerprint::FingerprintEngine::new();
-            let final_devices = fingerprint_engine
-                .fingerprint_devices(correlated_devices)
-                .await;
+            let final_devices = fingerprint_engine.fingerprint_devices(remote_devices).await;
 
             println!("\nCORRELATED DEVICES");
             println!("──────────────────────────────────────────────────────────────────────────");
@@ -255,7 +249,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let db_path = cli.db.clone().unwrap_or_else(default_db_path);
             println!("Database  : {}", db_path.display());
 
-            match DeviceStore::open(&db_path) {
+            match persist_scan_devices(&final_devices, &db_path) {
                 Err(e) => {
                     eprintln!(
                         "ERROR: Could not open database at {}: {}",
@@ -264,20 +258,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     );
                     eprintln!("Scan results were NOT persisted.");
                 }
-                Ok(mut store) => {
-                    let results = store.upsert_devices(&final_devices);
-                    let mut ok_count = 0usize;
-                    let mut err_count = 0usize;
-                    for (dev, result) in final_devices.iter().zip(results.iter()) {
-                        match result {
-                            Ok(()) => ok_count += 1,
-                            Err(e) => {
-                                err_count += 1;
-                                warn!("Failed to persist device {}: {}", dev.id, e);
-                                eprintln!("WARN: Failed to persist {}: {}", dev.id, e);
-                            }
-                        }
-                    }
+                Ok((ok_count, err_count)) => {
                     println!("Persisted : {} device(s)", ok_count);
                     if err_count > 0 {
                         println!(
@@ -720,10 +701,46 @@ fn print_topology_summary(graph: &TopologyGraph) {
     }
 }
 
+fn correlate_remote_devices(
+    ctx: &scanner::interface::NetworkContext,
+    observations: Vec<scanner::observation::Observation>,
+) -> Vec<scanner::device::Device> {
+    let interface_name = Some(ctx.interface.name.clone());
+    scanner::correlation::CorrelationEngine::correlate(observations, interface_name)
+        .into_iter()
+        .filter(|dev| !ctx.is_local_device(dev))
+        .collect()
+}
+
+fn persist_scan_devices(
+    devices: &[scanner::device::Device],
+    db_path: &std::path::Path,
+) -> Result<(usize, usize), DbError> {
+    let mut store = DeviceStore::open(db_path)?;
+    let results = store.upsert_devices(devices);
+    let mut ok_count = 0usize;
+    let mut err_count = 0usize;
+    for (dev, result) in devices.iter().zip(results.iter()) {
+        match result {
+            Ok(()) => ok_count += 1,
+            Err(e) => {
+                err_count += 1;
+                warn!("Failed to persist device {}: {}", dev.id, e);
+                eprintln!("WARN: Failed to persist {}: {}", dev.id, e);
+            }
+        }
+    }
+    Ok((ok_count, err_count))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ipnet::IpNet;
+    use scanner::interface::{NetworkContext, NetworkInterface};
+    use scanner::observation::{DiscoverySource, Observation};
     use std::net::Ipv4Addr;
+    use tempfile::TempDir;
 
     #[test]
     fn test_serve_cli_defaults_to_loopback_8080() {
@@ -777,5 +794,84 @@ mod tests {
             }
             _ => panic!("Expected Serve command"),
         }
+    }
+
+    #[tokio::test]
+    async fn test_cli_scan_pipeline_excludes_local_interface_before_persistence() {
+        let address = IpNet::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 18)), 24).unwrap();
+        let ctx = NetworkContext {
+            interface: NetworkInterface {
+                name: "wlan0".to_string(),
+                index: Some(2),
+                mac: Some("90:0F:0C:1C:D0:7B".to_string()),
+                ipv4: vec![address],
+                ipv6: Vec::new(),
+                state: InterfaceState::Up,
+            },
+            address,
+            gateway: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            network: address.trunc(),
+        };
+
+        let observations = vec![
+            // Local interface IP-only observation (e.g. kernel loopback reply)
+            Observation::new(
+                DiscoverySource::Icmp,
+                Ipv4Addr::new(10, 0, 0, 18),
+                None,
+                None,
+            ),
+            // Local interface MAC observation
+            Observation::new(
+                DiscoverySource::Arp,
+                Ipv4Addr::new(10, 0, 0, 18),
+                Some("90:0F:0C:1C:D0:7B".to_string()),
+                None,
+            ),
+            // Legitimate remote IP-only device
+            Observation::new(
+                DiscoverySource::Icmp,
+                Ipv4Addr::new(10, 0, 0, 42),
+                None,
+                None,
+            ),
+            // Legitimate remote MAC-identified gateway
+            Observation::new(
+                DiscoverySource::NeighborTable,
+                Ipv4Addr::new(10, 0, 0, 1),
+                Some("00:11:22:33:44:55".to_string()),
+                Some("REACHABLE".to_string()),
+            ),
+        ];
+
+        let remote_devices = correlate_remote_devices(&ctx, observations);
+        let fp = fingerprint::FingerprintEngine::new()
+            .with_oui_db(Default::default())
+            .with_resolver(|_| None);
+        let final_devices = fp.fingerprint_devices(remote_devices).await;
+
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("cli_scan.db");
+        let (ok_count, err_count) = persist_scan_devices(&final_devices, &db_path).unwrap();
+        assert_eq!(ok_count, 2);
+        assert_eq!(err_count, 0);
+
+        let store = DeviceStore::open(&db_path).unwrap();
+        let persisted = store.list_devices().unwrap();
+        assert_eq!(persisted.len(), 2);
+
+        // Local machine must NOT be persisted as IP-only or MAC device
+        assert!(matches!(
+            store.get_device("ip:10.0.0.18"),
+            Err(DbError::NotFound(_))
+        ));
+        assert!(matches!(
+            store.get_device("mac:90:0f:0c:1c:d0:7b"),
+            Err(DbError::NotFound(_))
+        ));
+
+        // Remote IP-only and remote MAC devices MUST preserve Phase 3 identities
+        assert!(store.get_device("ip:10.0.0.42").is_ok());
+        assert!(store.get_device("mac:00:11:22:33:44:55").is_ok());
     }
 }
