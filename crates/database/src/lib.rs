@@ -10,7 +10,7 @@ pub use models::{
 
 use migrations::MIGRATIONS;
 use rusqlite::{Connection, OptionalExtension, params};
-use scanner::device::Device;
+use scanner::device::{Device, DeviceStatus};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -250,19 +250,49 @@ impl DeviceStore {
     pub fn list_devices(&self) -> DbResult<Vec<DeviceRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, vendor, hostnames, status, first_seen, last_seen
-             FROM devices ORDER BY last_seen DESC",
+             FROM devices ORDER BY last_seen DESC, id ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(DeviceRow {
-                id: r.get(0)?,
-                vendor: r.get(1)?,
-                hostnames_json: r.get(2)?,
-                status: r.get(3)?,
-                first_seen_ms: r.get(4)?,
-                last_seen_ms: r.get(5)?,
-            })
-        })?;
+        let rows = stmt.query_map([], Self::map_device_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::Sqlite)
+    }
+
+    /// Count total persisted devices.
+    pub fn count_devices(&self) -> DbResult<usize> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// List persisted devices with deterministic ordering and pagination.
+    pub fn list_devices_paginated(&self, limit: usize, offset: usize) -> DbResult<Vec<DeviceRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, vendor, hostnames, status, first_seen, last_seen
+             FROM devices ORDER BY last_seen DESC, id ASC LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], Self::map_device_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::Sqlite)
+    }
+
+    fn map_device_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRow> {
+        Ok(DeviceRow {
+            id: r.get(0)?,
+            vendor: r.get(1)?,
+            hostnames_json: r.get(2)?,
+            status: r.get(3)?,
+            first_seen_ms: r.get(4)?,
+            last_seen_ms: r.get(5)?,
+        })
+    }
+
+    fn map_event_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<EventRow> {
+        Ok(EventRow {
+            id: r.get(0)?,
+            device_id: r.get(1)?,
+            event_type: r.get(2)?,
+            timestamp_ms: r.get(3)?,
+            metadata_json: r.get(4)?,
+        })
     }
 
     /// Load a single device by its Phase-3 ID.
@@ -272,21 +302,43 @@ impl DeviceStore {
                 "SELECT id, vendor, hostnames, status, first_seen, last_seen
                  FROM devices WHERE id = ?1",
                 params![id],
-                |r| {
-                    Ok(DeviceRow {
-                        id: r.get(0)?,
-                        vendor: r.get(1)?,
-                        hostnames_json: r.get(2)?,
-                        status: r.get(3)?,
-                        first_seen_ms: r.get(4)?,
-                        last_seen_ms: r.get(5)?,
-                    })
-                },
+                Self::map_device_row,
             )
             .map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => DbError::NotFound(id.to_string()),
                 other => DbError::Sqlite(other),
             })
+    }
+
+    /// Reconstruct all persisted devices (including IP/MAC addresses, hostnames, vendor,
+    /// status, and timestamps) for topology building or monitor seeding.
+    pub fn load_all_devices(&self) -> DbResult<Vec<Device>> {
+        let rows = self.list_devices()?;
+        let mut devices = Vec::with_capacity(rows.len());
+        for row in rows {
+            let addrs = self.list_addresses(&row.id)?;
+            let iface = addrs.iter().find_map(|a| a.interface.clone());
+            let mut dev = Device::new(row.id.clone(), iface, row.first_seen());
+            dev.last_seen = row.last_seen();
+            dev.vendor = row.vendor.clone();
+            dev.status = match row.status.as_str() {
+                "online" => DeviceStatus::Online,
+                _ => DeviceStatus::Unknown,
+            };
+            if let Ok(hostnames) = row.hostnames() {
+                dev.hostnames = hostnames.into_iter().collect();
+            }
+            for addr in addrs {
+                if let Ok(ip) = addr.ip.parse() {
+                    dev.add_ip(ip);
+                }
+                if let Some(mac) = addr.mac {
+                    dev.add_mac(mac);
+                }
+            }
+            devices.push(dev);
+        }
+        Ok(devices)
     }
 
     /// List address history for a device.
@@ -310,39 +362,57 @@ impl DeviceStore {
 
     /// List recent events for a device (up to `limit`, newest first).
     pub fn list_events(&self, device_id: &str, limit: usize) -> DbResult<Vec<EventRow>> {
-        let mut stmt = self.conn.prepare(
+        self.list_events_paginated(device_id, limit, 0, false)
+    }
+
+    /// List recent events for a device with pagination and optional `changes_only` filtering.
+    pub fn list_events_paginated(
+        &self,
+        device_id: &str,
+        limit: usize,
+        offset: usize,
+        changes_only: bool,
+    ) -> DbResult<Vec<EventRow>> {
+        let sql = if changes_only {
+            "SELECT id, device_id, event_type, timestamp, metadata
+             FROM events WHERE device_id = ?1 AND event_type != 'observed'
+             ORDER BY timestamp DESC, id DESC LIMIT ?2 OFFSET ?3"
+        } else {
             "SELECT id, device_id, event_type, timestamp, metadata
              FROM events WHERE device_id = ?1
-             ORDER BY timestamp DESC LIMIT ?2",
+             ORDER BY timestamp DESC, id DESC LIMIT ?2 OFFSET ?3"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(
+            params![device_id, limit as i64, offset as i64],
+            Self::map_event_row,
         )?;
-        let rows = stmt.query_map(params![device_id, limit as i64], |r| {
-            Ok(EventRow {
-                id: r.get(0)?,
-                device_id: r.get(1)?,
-                event_type: r.get(2)?,
-                timestamp_ms: r.get(3)?,
-                metadata_json: r.get(4)?,
-            })
-        })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::Sqlite)
     }
 
     /// List recent events across all devices (up to `limit`, newest first).
     pub fn list_all_events(&self, limit: usize) -> DbResult<Vec<EventRow>> {
-        let mut stmt = self.conn.prepare(
+        self.list_all_events_paginated(limit, 0, false)
+    }
+
+    /// List recent events across all devices with pagination and optional `changes_only` filtering.
+    pub fn list_all_events_paginated(
+        &self,
+        limit: usize,
+        offset: usize,
+        changes_only: bool,
+    ) -> DbResult<Vec<EventRow>> {
+        let sql = if changes_only {
+            "SELECT id, device_id, event_type, timestamp, metadata
+             FROM events WHERE event_type != 'observed'
+             ORDER BY timestamp DESC, id DESC LIMIT ?1 OFFSET ?2"
+        } else {
             "SELECT id, device_id, event_type, timestamp, metadata
              FROM events
-             ORDER BY timestamp DESC LIMIT ?1",
-        )?;
-        let rows = stmt.query_map(params![limit as i64], |r| {
-            Ok(EventRow {
-                id: r.get(0)?,
-                device_id: r.get(1)?,
-                event_type: r.get(2)?,
-                timestamp_ms: r.get(3)?,
-                metadata_json: r.get(4)?,
-            })
-        })?;
+             ORDER BY timestamp DESC, id DESC LIMIT ?1 OFFSET ?2"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(params![limit as i64, offset as i64], Self::map_event_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::Sqlite)
     }
 
@@ -994,5 +1064,92 @@ mod tests {
         let dev_row = store.get_device(device_id).unwrap();
         assert_eq!(dev_row.first_seen_ms, system_time_to_ms(t1_early).unwrap());
         assert_eq!(dev_row.last_seen_ms, system_time_to_ms(t4_late).unwrap());
+    }
+
+    // 28. Paginated device and event queries + changes_only filter
+    #[test]
+    fn test_28_paginated_queries_and_changes_filter() {
+        let mut store = DeviceStore::open_in_memory().unwrap();
+        let t1 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let t2 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_010);
+        let t3 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_020);
+
+        let mut d1 = Device::new("mac:00:00:00:00:00:01".to_string(), None, t1);
+        d1.add_ip(Ipv4Addr::new(10, 0, 0, 1));
+        let mut d2 = Device::new("mac:00:00:00:00:00:02".to_string(), None, t2);
+        d2.add_ip(Ipv4Addr::new(10, 0, 0, 2));
+        let mut d3 = Device::new("mac:00:00:00:00:00:03".to_string(), None, t3);
+        d3.add_ip(Ipv4Addr::new(10, 0, 0, 3));
+
+        store.upsert_device(&d1).unwrap();
+        store.upsert_device(&d2).unwrap();
+        store.upsert_device(&d3).unwrap();
+
+        assert_eq!(store.count_devices().unwrap(), 3);
+        let page1 = store.list_devices_paginated(2, 0).unwrap();
+        assert_eq!(page1.len(), 2);
+        assert_eq!(page1[0].id, "mac:00:00:00:00:00:03");
+        assert_eq!(page1[1].id, "mac:00:00:00:00:00:02");
+
+        let page2 = store.list_devices_paginated(2, 2).unwrap();
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].id, "mac:00:00:00:00:00:01");
+
+        // Insert a semantic change event for d1
+        store
+            .insert_event(
+                Some("mac:00:00:00:00:00:01"),
+                "device_first_observed",
+                1_000_030_000,
+                &serde_json::json!({"vendor": null}),
+            )
+            .unwrap();
+
+        let all = store.list_all_events_paginated(10, 0, false).unwrap();
+        assert_eq!(all.len(), 4);
+        let changes_only = store.list_all_events_paginated(10, 0, true).unwrap();
+        assert_eq!(changes_only.len(), 1);
+        assert_eq!(changes_only[0].event_type, "device_first_observed");
+
+        let dev_events_all = store
+            .list_events_paginated("mac:00:00:00:00:00:01", 10, 0, false)
+            .unwrap();
+        assert_eq!(dev_events_all.len(), 2);
+        let dev_events_changes = store
+            .list_events_paginated("mac:00:00:00:00:00:01", 10, 0, true)
+            .unwrap();
+        assert_eq!(dev_events_changes.len(), 1);
+    }
+
+    // 29. Reconstruct persisted devices for topology/monitoring
+    #[test]
+    fn test_29_load_all_devices() {
+        let mut store = DeviceStore::open_in_memory().unwrap();
+        let ts = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut d = Device::new(
+            "mac:aa:bb:cc:dd:ee:01".to_string(),
+            Some("wlan0".to_string()),
+            ts,
+        );
+        d.add_ip(Ipv4Addr::new(192, 168, 1, 10));
+        d.add_mac("aa:bb:cc:dd:ee:01".to_string());
+        d.hostnames.insert("nas.local".to_string());
+        d.vendor = Some("Synology".to_string());
+        d.status = DeviceStatus::Online;
+        store.upsert_device_record(&d).unwrap();
+
+        let loaded = store.load_all_devices().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "mac:aa:bb:cc:dd:ee:01");
+        assert_eq!(loaded[0].interface.as_deref(), Some("wlan0"));
+        assert_eq!(loaded[0].vendor.as_deref(), Some("Synology"));
+        assert_eq!(loaded[0].status, DeviceStatus::Online);
+        assert!(
+            loaded[0]
+                .ip_addresses
+                .contains(&Ipv4Addr::new(192, 168, 1, 10))
+        );
+        assert!(loaded[0].mac_addresses.contains("aa:bb:cc:dd:ee:01"));
+        assert!(loaded[0].hostnames.contains("nas.local"));
     }
 }

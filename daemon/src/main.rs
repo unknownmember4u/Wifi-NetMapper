@@ -1,3 +1,7 @@
+use api::{
+    ApiConfig, AppState, CoordinatedScanSource, bind_listener, serve_with_listener,
+    spawn_event_bridge,
+};
 use clap::{Parser, Subcommand};
 use database::{DbError, DeviceStore, default_db_path, format_timestamp_utc};
 use monitor::{LiveMonitor, MonitorConfig, MonitoringEventType, NetworkScanSource};
@@ -7,6 +11,7 @@ use scanner::icmp::IcmpDiscovery;
 use scanner::interface::{InterfaceState, get_active_network_context, get_interfaces};
 use scanner::neighbor::NeighborDiscovery;
 use std::error::Error;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +71,24 @@ enum Commands {
         /// Show only semantic state change events, excluding raw audit observations
         #[arg(long)]
         changes_only: bool,
+    },
+    /// Start the local REST API, WebSocket event stream, and live monitor
+    Serve {
+        /// Bind address for the HTTP/WebSocket server (default: 127.0.0.1)
+        #[arg(long, default_value = "127.0.0.1")]
+        bind: IpAddr,
+
+        /// Listening port for the HTTP/WebSocket server (default: 8080)
+        #[arg(long, default_value_t = api::DEFAULT_PORT)]
+        port: u16,
+
+        /// Polling interval in seconds for live monitoring (default: 5)
+        #[arg(long, default_value_t = 5)]
+        interval_secs: u64,
+
+        /// Consecutive missed scans before declaring a device offline (default: 3)
+        #[arg(long, default_value_t = 3)]
+        missed_threshold: u32,
     },
 }
 
@@ -509,6 +532,121 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 );
             }
         }
+
+        Commands::Serve {
+            bind,
+            port,
+            interval_secs,
+            missed_threshold,
+        } => {
+            if *interval_secs == 0 {
+                return Err("interval-secs must be at least 1".into());
+            }
+            if *missed_threshold == 0 {
+                return Err("missed-threshold must be at least 1".into());
+            }
+
+            let db_path = cli.db.clone().unwrap_or_else(default_db_path);
+            // Initialize schema eagerly so health/read endpoints succeed immediately.
+            let _ = DeviceStore::open(&db_path)?;
+
+            let config = ApiConfig {
+                bind_addr: *bind,
+                port: *port,
+                db_path: db_path.clone(),
+                ..ApiConfig::default()
+            };
+
+            let listener = bind_listener(config.socket_addr()).await?;
+            let bound_addr = listener.local_addr()?;
+
+            if !config.is_loopback() {
+                warn!(
+                    "Binding API server to non-loopback address {}. Endpoints are unauthenticated and accessible beyond localhost.",
+                    bound_addr
+                );
+            }
+
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+            let state = AppState::new(config.clone(), shutdown_rx.clone());
+
+            let mut monitor_handle = None;
+            let mut bridge_handle = None;
+
+            match get_active_network_context() {
+                Ok(ctx) => {
+                    let scan_source = Arc::new(CoordinatedScanSource::new(
+                        Arc::new(NetworkScanSource::new(
+                            ctx.clone(),
+                            DiscoveryConfig::default(),
+                        )),
+                        state.scan_lock.clone(),
+                    ));
+                    let monitor_config =
+                        MonitorConfig::new(Duration::from_secs(*interval_secs), *missed_threshold);
+                    let live_monitor =
+                        LiveMonitor::new(monitor_config, db_path.clone(), scan_source);
+
+                    let (mpsc_tx, mpsc_rx) =
+                        tokio::sync::mpsc::channel::<monitor::MonitoringEvent>(128);
+                    bridge_handle = Some(spawn_event_bridge(mpsc_rx, state.event_tx.clone()));
+
+                    let mon_shutdown = shutdown_rx.clone();
+                    monitor_handle = Some(tokio::spawn(async move {
+                        if let Err(e) = live_monitor.run(mpsc_tx, mon_shutdown, None).await {
+                            warn!("Live monitor exited with error: {}", e);
+                        }
+                    }));
+
+                    info!(
+                        interface = %ctx.interface.name,
+                        interval_secs = *interval_secs,
+                        missed_threshold = *missed_threshold,
+                        "Live monitoring active alongside API server"
+                    );
+                }
+                Err(e) => {
+                    warn!(
+                        "Active network context unavailable ({}); starting API server without live monitor",
+                        e
+                    );
+                }
+            }
+
+            println!("WIFI-NETMAPPER API SERVER");
+            println!("──────────────────────────────────────────────────────────────────────────");
+            println!("Listen    : http://{}", bound_addr);
+            println!("WebSocket : ws://{}/ws (and /api/v1/ws/events)", bound_addr);
+            println!("Database  : {}", db_path.display());
+            println!(
+                "Security  : {}",
+                if config.is_loopback() {
+                    "loopback-only (local trust boundary)"
+                } else {
+                    "NON-LOOPBACK (exposed beyond localhost)"
+                }
+            );
+            println!("Press Ctrl+C to shut down cleanly.\n");
+
+            let s_tx = shutdown_tx.clone();
+            tokio::spawn(async move {
+                if let Ok(()) = tokio::signal::ctrl_c().await {
+                    info!("Shutdown requested (Ctrl+C). Stopping API server and monitor...");
+                    let _ = s_tx.send(true);
+                }
+            });
+
+            serve_with_listener(listener, state, shutdown_rx).await?;
+            let _ = shutdown_tx.send(true);
+
+            if let Some(h) = monitor_handle {
+                let _ = h.await;
+            }
+            if let Some(h) = bridge_handle {
+                let _ = h.await;
+            }
+            info!("API server terminated cleanly.");
+        }
     }
 
     Ok(())
@@ -617,5 +755,65 @@ fn print_topology_summary(graph: &TopologyGraph) {
             }
         }
         println!();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn test_serve_cli_defaults_to_loopback_8080() {
+        let cli = Cli::try_parse_from(["wifi-map", "serve"]).unwrap();
+        match cli.command {
+            Commands::Serve {
+                bind,
+                port,
+                interval_secs,
+                missed_threshold,
+            } => {
+                assert_eq!(bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
+                assert_eq!(port, 8080);
+                assert_eq!(interval_secs, 5);
+                assert_eq!(missed_threshold, 3);
+            }
+            _ => panic!("Expected Serve command"),
+        }
+    }
+
+    #[test]
+    fn test_serve_cli_custom_options() {
+        let cli = Cli::try_parse_from([
+            "wifi-map",
+            "--db",
+            "/tmp/custom.db",
+            "serve",
+            "--bind",
+            "0.0.0.0",
+            "--port",
+            "9090",
+            "--interval-secs",
+            "10",
+            "--missed-threshold",
+            "4",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.db, Some(PathBuf::from("/tmp/custom.db")));
+        match cli.command {
+            Commands::Serve {
+                bind,
+                port,
+                interval_secs,
+                missed_threshold,
+            } => {
+                assert_eq!(bind, IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)));
+                assert_eq!(port, 9090);
+                assert_eq!(interval_secs, 10);
+                assert_eq!(missed_threshold, 4);
+            }
+            _ => panic!("Expected Serve command"),
+        }
     }
 }
