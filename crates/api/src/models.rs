@@ -187,6 +187,12 @@ impl TopologyResponse {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScanMethodFailure {
+    pub code: String,
+    pub message: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ScanResponse {
     pub status: String,
@@ -194,7 +200,7 @@ pub struct ScanResponse {
     pub persisted: usize,
     pub failed_persists: usize,
     pub degraded: bool,
-    pub failed_methods: Vec<String>,
+    pub failed_methods: Vec<ScanMethodFailure>,
     pub duration_ms: u64,
     pub timestamp_ms: i64,
     pub timestamp_utc: String,
@@ -246,4 +252,3 @@ impl WsEventMessage {
         }
     }
 }
-

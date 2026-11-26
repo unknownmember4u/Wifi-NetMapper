@@ -1,7 +1,8 @@
 use crate::error::ApiError;
 use crate::models::{
     DeviceEventsResponse, DeviceResponse, DevicesListResponse, EventResponse, EventsListResponse,
-    HealthResponse, NetworkResponse, PaginationMeta, ScanResponse, TopologyResponse,
+    HealthResponse, NetworkResponse, PaginationMeta, ScanMethodFailure, ScanResponse,
+    TopologyResponse,
 };
 use crate::state::AppState;
 use crate::websocket::ws_events_handler;
@@ -376,7 +377,17 @@ async fn trigger_scan(
 
     let devices_discovered = devices.len();
     let degraded = diagnostics.is_degraded();
-    let failed_methods = diagnostics.failed_methods;
+    if degraded {
+        tracing::warn!(
+            failed_methods = ?diagnostics.failed_methods,
+            "Triggered network scan completed in degraded mode"
+        );
+    }
+    let failed_methods: Vec<ScanMethodFailure> = diagnostics
+        .failed_methods
+        .iter()
+        .map(|raw| sanitize_scan_failure(raw))
+        .collect();
 
     let (persisted, failed_persists) = run_db(state.config.db_path.clone(), move |mut store| {
         let results = store.upsert_devices(&devices);
@@ -409,4 +420,34 @@ async fn trigger_scan(
         timestamp_ms,
         timestamp_utc: database::format_timestamp_utc(timestamp_ms),
     }))
+}
+
+fn sanitize_scan_failure(raw: &str) -> ScanMethodFailure {
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("permission denied") {
+        ScanMethodFailure {
+            code: "permission_denied".to_string(),
+            message: "Discovery method lacked required network socket permissions".to_string(),
+        }
+    } else if lower.contains("timeout") {
+        ScanMethodFailure {
+            code: "timeout".to_string(),
+            message: "Discovery method timed out".to_string(),
+        }
+    } else if lower.contains("unsupported interface") {
+        ScanMethodFailure {
+            code: "unsupported_interface".to_string(),
+            message: "Active interface is unsupported for this discovery method".to_string(),
+        }
+    } else if lower.contains("socket error") {
+        ScanMethodFailure {
+            code: "socket_error".to_string(),
+            message: "Discovery method encountered a network socket error".to_string(),
+        }
+    } else {
+        ScanMethodFailure {
+            code: "method_failed".to_string(),
+            message: "Discovery method failed".to_string(),
+        }
+    }
 }

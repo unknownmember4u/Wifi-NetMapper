@@ -56,9 +56,15 @@ impl ScanSource for NetworkScanSource {
             scan_result.observations,
             Some(self.ctx.interface.name.clone()),
         );
+        // Exclude observations of the local scanning interface itself so it is never
+        // persisted as a remote device or emitted as device_first_observed/offline events.
+        let remote_devices: Vec<Device> = correlated
+            .into_iter()
+            .filter(|dev| !self.ctx.is_local_device(dev))
+            .collect();
 
         let fp = fingerprint::FingerprintEngine::new();
-        let final_devices = fp.fingerprint_devices(correlated).await;
+        let final_devices = fp.fingerprint_devices(remote_devices).await;
 
         let diagnostics = ScanDiagnostics {
             failed_methods: scan_result.failed_methods,

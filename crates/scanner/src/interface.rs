@@ -1,3 +1,4 @@
+use crate::device::Device;
 use ipnet::IpNet;
 use nix::ifaddrs::getifaddrs;
 use nix::net::if_::InterfaceFlags;
@@ -45,6 +46,52 @@ pub struct NetworkContext {
     pub address: IpNet,
     pub gateway: IpAddr,
     pub network: IpNet,
+}
+
+impl NetworkContext {
+    /// Returns `true` if `ip` belongs to the local scanning interface.
+    pub fn is_local_ipv4(&self, ip: Ipv4Addr) -> bool {
+        if let IpAddr::V4(v4) = self.address.addr() {
+            if v4 == ip {
+                return true;
+            }
+        }
+        self.interface.ipv4.iter().any(|net| match net.addr() {
+            IpAddr::V4(v4) => v4 == ip,
+            IpAddr::V6(_) => false,
+        })
+    }
+
+    /// Returns `true` if `mac` matches the local scanning interface MAC (case-insensitive).
+    pub fn is_local_mac(&self, mac: &str) -> bool {
+        self.interface
+            .mac
+            .as_deref()
+            .is_some_and(|local| local.eq_ignore_ascii_case(mac))
+    }
+
+    /// Returns `true` if a correlated `Device` represents the local scanning interface itself.
+    pub fn is_local_device(&self, device: &Device) -> bool {
+        if device.ip_addresses.iter().any(|ip| self.is_local_ipv4(*ip)) {
+            return true;
+        }
+        if device.mac_addresses.iter().any(|m| self.is_local_mac(m)) {
+            return true;
+        }
+        if let Some(ip_str) = device.id.strip_prefix("ip:") {
+            if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
+                if self.is_local_ipv4(ip) {
+                    return true;
+                }
+            }
+        }
+        if let Some(mac_str) = device.id.strip_prefix("mac:") {
+            if self.is_local_mac(mac_str) {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 pub fn get_interfaces() -> Result<Vec<NetworkInterface>, ScannerError> {
@@ -280,5 +327,53 @@ mod tests {
         // Invalid hex
         let gw3 = parse_proc_net_route_gateway("ZZZ");
         assert_eq!(gw3, None);
+    }
+
+    #[test]
+    fn test_local_host_matching_preserves_remote_ip_only_devices() {
+        let addr = IpNet::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 18)), 24).unwrap();
+        let ctx = NetworkContext {
+            interface: NetworkInterface {
+                name: "wlan0".to_string(),
+                index: Some(2),
+                mac: Some("90:0F:0C:1C:D0:7B".to_string()),
+                ipv4: vec![addr],
+                ipv6: vec![],
+                state: InterfaceState::Up,
+            },
+            address: addr,
+            gateway: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            network: addr.trunc(),
+        };
+
+        assert!(ctx.is_local_ipv4(Ipv4Addr::new(10, 0, 0, 18)));
+        assert!(!ctx.is_local_ipv4(Ipv4Addr::new(10, 0, 0, 42)));
+        assert!(ctx.is_local_mac("90:0f:0c:1c:d0:7b"));
+        assert!(!ctx.is_local_mac("aa:bb:cc:dd:ee:ff"));
+
+        let mut local_ip_only = Device::new(
+            "ip:10.0.0.18".to_string(),
+            None,
+            std::time::SystemTime::now(),
+        );
+        local_ip_only.add_ip(Ipv4Addr::new(10, 0, 0, 18));
+        assert!(ctx.is_local_device(&local_ip_only));
+
+        let mut remote_ip_only = Device::new(
+            "ip:10.0.0.42".to_string(),
+            None,
+            std::time::SystemTime::now(),
+        );
+        remote_ip_only.add_ip(Ipv4Addr::new(10, 0, 0, 42));
+        assert!(!ctx.is_local_device(&remote_ip_only));
+
+        let mut remote_mac = Device::new(
+            "mac:aa:bb:cc:dd:ee:ff".to_string(),
+            None,
+            std::time::SystemTime::now(),
+        );
+        remote_mac.add_ip(Ipv4Addr::new(10, 0, 0, 1));
+        remote_mac.add_mac("aa:bb:cc:dd:ee:ff".to_string());
+        assert!(!ctx.is_local_device(&remote_mac));
     }
 }

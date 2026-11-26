@@ -79,9 +79,12 @@ impl DiscoveryMethod for IcmpDiscovery {
         packet[2] = (checksum >> 8) as u8;
         packet[3] = (checksum & 0xFF) as u8;
 
-        // Send to all hosts
+        // Send to all remote hosts on the subnet (skip local interface IPv4 addresses)
         for ip in ctx.network.hosts() {
             if let IpAddr::V4(ipv4) = ip {
+                if ctx.is_local_ipv4(ipv4) {
+                    continue;
+                }
                 let addr = SocketAddr::new(IpAddr::V4(ipv4), 0);
                 let _ = socket.send_to(&packet, &addr.into());
             }
@@ -97,7 +100,10 @@ impl DiscoveryMethod for IcmpDiscovery {
                 Ok((_size, addr)) => {
                     if let Some(socket_addr) = addr.as_socket() {
                         if let IpAddr::V4(ip) = socket_addr.ip() {
-                            if ctx.network.contains(&IpAddr::V4(ip)) && !seen.contains(&ip) {
+                            if ctx.network.contains(&IpAddr::V4(ip))
+                                && !ctx.is_local_ipv4(ip)
+                                && !seen.contains(&ip)
+                            {
                                 seen.insert(ip);
                                 observations.push(Observation::new(
                                     DiscoverySource::Icmp,

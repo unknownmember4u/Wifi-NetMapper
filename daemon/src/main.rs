@@ -1,6 +1,6 @@
 use api::{
-    ApiConfig, AppState, CoordinatedScanSource, bind_listener, serve_with_listener,
-    spawn_event_bridge,
+    ApiConfig, AppState, MonitorSupervisorConfig, bind_listener, serve_with_listener,
+    spawn_monitor_supervisor,
 };
 use clap::{Parser, Subcommand};
 use database::{DbError, DeviceStore, default_db_path, format_timestamp_utc};
@@ -570,48 +570,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
             let state = AppState::new(config.clone(), shutdown_rx.clone());
 
-            let mut monitor_handle = None;
-            let mut bridge_handle = None;
-
-            match get_active_network_context() {
-                Ok(ctx) => {
-                    let scan_source = Arc::new(CoordinatedScanSource::new(
-                        Arc::new(NetworkScanSource::new(
-                            ctx.clone(),
-                            DiscoveryConfig::default(),
-                        )),
-                        state.scan_lock.clone(),
-                    ));
-                    let monitor_config =
-                        MonitorConfig::new(Duration::from_secs(*interval_secs), *missed_threshold);
-                    let live_monitor =
-                        LiveMonitor::new(monitor_config, db_path.clone(), scan_source);
-
-                    let (mpsc_tx, mpsc_rx) =
-                        tokio::sync::mpsc::channel::<monitor::MonitoringEvent>(128);
-                    bridge_handle = Some(spawn_event_bridge(mpsc_rx, state.event_tx.clone()));
-
-                    let mon_shutdown = shutdown_rx.clone();
-                    monitor_handle = Some(tokio::spawn(async move {
-                        if let Err(e) = live_monitor.run(mpsc_tx, mon_shutdown, None).await {
-                            warn!("Live monitor exited with error: {}", e);
-                        }
-                    }));
-
-                    info!(
-                        interface = %ctx.interface.name,
-                        interval_secs = *interval_secs,
-                        missed_threshold = *missed_threshold,
-                        "Live monitoring active alongside API server"
-                    );
-                }
-                Err(e) => {
-                    warn!(
-                        "Active network context unavailable ({}); starting API server without live monitor",
-                        e
-                    );
-                }
-            }
+            let supervisor_config = MonitorSupervisorConfig {
+                monitor_config: MonitorConfig::new(
+                    Duration::from_secs(*interval_secs),
+                    *missed_threshold,
+                ),
+                scan_timeout: config.scan_timeout,
+                ..MonitorSupervisorConfig::default()
+            };
+            let supervisor_handle = spawn_monitor_supervisor(state.clone(), supervisor_config);
 
             println!("WIFI-NETMAPPER API SERVER");
             println!("──────────────────────────────────────────────────────────────────────────");
@@ -626,6 +593,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     "NON-LOOPBACK (exposed beyond localhost)"
                 }
             );
+            println!("Monitor   : supervised (auto-starts/restarts with active network context)");
             println!("Press Ctrl+C to shut down cleanly.\n");
 
             let s_tx = shutdown_tx.clone();
@@ -638,13 +606,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
             serve_with_listener(listener, state, shutdown_rx).await?;
             let _ = shutdown_tx.send(true);
-
-            if let Some(h) = monitor_handle {
-                let _ = h.await;
-            }
-            if let Some(h) = bridge_handle {
-                let _ = h.await;
-            }
+            let _ = supervisor_handle.await;
             info!("API server terminated cleanly.");
         }
     }

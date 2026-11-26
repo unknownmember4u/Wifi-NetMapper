@@ -1,6 +1,7 @@
 use api::{
-    ApiConfig, ApiServerError, AppState, CoordinatedScanSource, NetworkContextProvider, ScanRunner,
-    bind_listener, build_router, serve_with_listener, spawn_event_bridge,
+    ApiConfig, ApiServerError, AppState, CoordinatedScanSource, MonitorSupervisorConfig,
+    NetworkContextProvider, ScanRunner, bind_listener, build_router, serve_with_listener,
+    spawn_event_bridge, spawn_monitor_supervisor,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -875,4 +876,235 @@ async fn test_bind_port_conflict_error() {
         }
         other => panic!("Unexpected error variant: {other:?}"),
     }
+}
+
+struct DynamicNetworkProvider {
+    current: Mutex<Option<NetworkContext>>,
+}
+
+impl NetworkContextProvider for DynamicNetworkProvider {
+    fn current_context(&self) -> Result<NetworkContext, ScannerError> {
+        self.current
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(ScannerError::NoActiveInterface)
+    }
+}
+
+struct ContextAwareMockScanner {
+    interfaces_seen: Mutex<Vec<String>>,
+    active_scans: AtomicUsize,
+    max_concurrent_scans: AtomicUsize,
+}
+
+#[async_trait]
+impl ScanRunner for ContextAwareMockScanner {
+    async fn run_scan(
+        &self,
+        ctx: &NetworkContext,
+    ) -> Result<(Vec<Device>, ScanDiagnostics), String> {
+        let concurrent = self.active_scans.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut prev_max = self.max_concurrent_scans.load(Ordering::SeqCst);
+        while concurrent > prev_max {
+            let _ = self.max_concurrent_scans.compare_exchange(
+                prev_max,
+                concurrent,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
+            prev_max = self.max_concurrent_scans.load(Ordering::SeqCst);
+        }
+
+        self.interfaces_seen
+            .lock()
+            .unwrap()
+            .push(ctx.interface.name.clone());
+
+        let dev = if ctx.interface.name == "wlan0" {
+            make_device(
+                "mac:00:11:22:33:44:aa",
+                Ipv4Addr::new(10, 0, 0, 44),
+                Some("00:11:22:33:44:aa"),
+                1_700_000_000,
+            )
+        } else {
+            make_device(
+                "mac:00:11:22:33:44:bb",
+                Ipv4Addr::new(192, 168, 50, 44),
+                Some("00:11:22:33:44:bb"),
+                1_700_000_010,
+            )
+        };
+
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        self.active_scans.fetch_sub(1, Ordering::SeqCst);
+        Ok((vec![dev], ScanDiagnostics::default()))
+    }
+}
+
+fn mock_eth_context() -> NetworkContext {
+    let address = IpNet::new(IpAddr::V4(Ipv4Addr::new(192, 168, 50, 10)), 24).unwrap();
+    let network = address.trunc();
+    NetworkContext {
+        interface: NetworkInterface {
+            name: "eth0".to_string(),
+            index: Some(3),
+            mac: Some("AA:BB:CC:DD:EE:01".to_string()),
+            ipv4: vec![address],
+            ipv6: Vec::new(),
+            state: InterfaceState::Up,
+        },
+        address,
+        gateway: IpAddr::V4(Ipv4Addr::new(192, 168, 50, 1)),
+        network,
+    }
+}
+
+#[tokio::test]
+async fn test_supervisor_starts_on_network_recovery_switches_interfaces_and_avoids_duplicates() {
+    let (_dir, db_path) = setup_temp_db();
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let provider = Arc::new(DynamicNetworkProvider {
+        current: Mutex::new(None),
+    });
+    let scanner = Arc::new(ContextAwareMockScanner {
+        interfaces_seen: Mutex::new(Vec::new()),
+        active_scans: AtomicUsize::new(0),
+        max_concurrent_scans: AtomicUsize::new(0),
+    });
+
+    let cfg = ApiConfig {
+        db_path,
+        ..ApiConfig::default()
+    };
+    let state = AppState::new(cfg, shutdown_rx)
+        .with_network_provider(provider.clone())
+        .with_scan_runner(scanner.clone());
+
+    let mut ws_rx = state.event_tx.subscribe();
+
+    let supervisor_cfg = MonitorSupervisorConfig {
+        monitor_config: MonitorConfig::new(Duration::from_millis(40), 2),
+        context_poll_interval: Duration::from_millis(15),
+        scan_timeout: Duration::from_secs(2),
+        event_channel_capacity: 32,
+    };
+    let sup_handle = spawn_monitor_supervisor(state, supervisor_cfg);
+
+    // 1. Initially unavailable: no scans run
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(scanner.interfaces_seen.lock().unwrap().is_empty());
+
+    // 2. Network becomes available (wlan0): monitor spawns and emits event
+    *provider.current.lock().unwrap() = Some(mock_context());
+    let ev1 = tokio::time::timeout(Duration::from_secs(2), ws_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ev1.event_type, MonitoringEventType::DeviceFirstObserved);
+    assert_eq!(ev1.device_id, "mac:00:11:22:33:44:aa");
+
+    // Wait across multiple poll cycles to verify no duplicate monitor tasks run concurrently
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    assert_eq!(scanner.max_concurrent_scans.load(Ordering::SeqCst), 1);
+
+    // 3. Switch interface / default route to eth0: monitor restarts on eth0
+    *provider.current.lock().unwrap() = Some(mock_eth_context());
+    let ev2 = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let ev = ws_rx.recv().await.unwrap();
+            if ev.device_id == "mac:00:11:22:33:44:bb" {
+                return ev;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(ev2.event_type, MonitoringEventType::DeviceFirstObserved);
+    assert!(
+        scanner
+            .interfaces_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|i| i == "eth0")
+    );
+    assert_eq!(scanner.max_concurrent_scans.load(Ordering::SeqCst), 1);
+
+    // 4. Network drops: monitor stops cleanly and stops scanning
+    *provider.current.lock().unwrap() = None;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let count_after_drop = scanner.interfaces_seen.lock().unwrap().len();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        scanner.interfaces_seen.lock().unwrap().len(),
+        count_after_drop
+    );
+
+    // 5. Clean shutdown
+    shutdown_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), sup_handle)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+struct DegradedScanRunner;
+
+#[async_trait]
+impl ScanRunner for DegradedScanRunner {
+    async fn run_scan(
+        &self,
+        _ctx: &NetworkContext,
+    ) -> Result<(Vec<Device>, ScanDiagnostics), String> {
+        Ok((
+            Vec::new(),
+            ScanDiagnostics {
+                failed_methods: vec![
+                    "Permission denied (are you root?)".to_string(),
+                    "Socket error: /var/run/netns/secret errno 13".to_string(),
+                    "Timeout occurred".to_string(),
+                ],
+            },
+        ))
+    }
+}
+
+#[tokio::test]
+async fn test_post_scan_sanitizes_failed_methods() {
+    let (_dir, db_path) = setup_temp_db();
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let state = AppState::new(
+        ApiConfig {
+            db_path,
+            ..ApiConfig::default()
+        },
+        shutdown_rx,
+    )
+    .with_network_provider(Arc::new(MockNetworkProvider::available(mock_context())))
+    .with_scan_runner(Arc::new(DegradedScanRunner));
+
+    let resp = build_router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/scan")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let raw_text = serde_json::to_string(&body).unwrap();
+
+    assert_eq!(body["degraded"], true);
+    assert_eq!(body["failed_methods"][0]["code"], "permission_denied");
+    assert_eq!(body["failed_methods"][1]["code"], "socket_error");
+    assert_eq!(body["failed_methods"][2]["code"], "timeout");
+    assert!(!raw_text.contains("are you root"));
+    assert!(!raw_text.contains("/var/run/netns/secret"));
+    assert!(!raw_text.contains("errno 13"));
 }

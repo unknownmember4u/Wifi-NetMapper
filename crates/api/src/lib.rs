@@ -2,13 +2,14 @@ pub mod error;
 pub mod models;
 pub mod routes;
 pub mod state;
+pub mod supervisor;
 pub mod websocket;
 
 pub use error::{ApiError, ErrorDetail, ErrorResponse};
 pub use models::{
     AddressResponse, DeviceEventsResponse, DeviceResponse, DevicesListResponse, EventResponse,
     EventsListResponse, HealthResponse, InterfaceSummary, NetworkResponse, PaginationMeta,
-    ScanResponse, TopologyResponse, WsEventMessage,
+    ScanMethodFailure, ScanResponse, TopologyResponse, WsEventMessage,
 };
 pub use routes::build_router;
 pub use state::{
@@ -16,6 +17,7 @@ pub use state::{
     DEFAULT_LIMIT, DEFAULT_PORT, DEFAULT_SCAN_TIMEOUT, DefaultScanRunner, MAX_LIMIT,
     NetworkContextProvider, ScanRunner, SystemNetworkContextProvider, spawn_event_bridge,
 };
+pub use supervisor::{MonitorSupervisorConfig, spawn_monitor_supervisor};
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
