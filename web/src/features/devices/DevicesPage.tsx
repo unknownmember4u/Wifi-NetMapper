@@ -57,7 +57,7 @@ export function DevicesPage() {
   return (
     <div className="space-y-4">
       {/* Filter & Search Bar */}
-      <div className="flex flex-col gap-3 rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 rounded-lg border border-stone-200 bg-white p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between">
         <div role="tablist" aria-label="Device status filter" className="flex flex-wrap gap-1.5">
           {STATUS_TABS.map((tab) => (
             <button
@@ -68,8 +68,8 @@ export function DevicesPage() {
               onClick={() => handleStatusChange(tab.id)}
               className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                 statusFilter === tab.id
-                  ? 'bg-zinc-800 text-zinc-100'
-                  : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
+                  ? 'bg-stone-900 text-white'
+                  : 'text-stone-600 hover:bg-stone-100 hover:text-stone-900'
               }`}
             >
               {tab.label}
@@ -79,19 +79,19 @@ export function DevicesPage() {
 
         <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 sm:w-64">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
             <input
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Search ID, IP, MAC, vendor..."
               aria-label="Search devices"
-              className="w-full rounded-md border border-zinc-700 bg-zinc-950 py-1.5 pr-3 pl-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-md border border-stone-300 bg-[#fbfaf7] py-1.5 pr-3 pl-8 text-xs text-stone-900 placeholder:text-stone-400 focus:border-sky-600 focus:bg-white focus:outline-none"
             />
           </div>
           <button
             type="submit"
-            className="rounded-md border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-zinc-700"
+            className="rounded-md border border-stone-300 bg-stone-100 px-3 py-1.5 text-xs font-medium text-stone-800 hover:bg-stone-200"
           >
             Search
           </button>
@@ -99,7 +99,7 @@ export function DevicesPage() {
             <button
               type="button"
               onClick={handleClearSearch}
-              className="rounded-md border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-zinc-200"
+              className="rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-600 hover:bg-stone-100 hover:text-stone-900"
             >
               Clear
             </button>
@@ -130,11 +130,11 @@ export function DevicesPage() {
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-900/50">
+        <div className="overflow-hidden rounded-lg border border-stone-200 bg-white shadow-xs">
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-zinc-800 bg-zinc-900/80 text-zinc-400">
+                <tr className="border-b border-stone-200 bg-stone-50 text-stone-600">
                   <th className="px-4 py-3 font-medium">Device ID</th>
                   <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium">Hostname(s)</th>
@@ -144,7 +144,7 @@ export function DevicesPage() {
                   <th className="px-4 py-3 font-medium">Last Seen</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-800/70">
+              <tbody className="divide-y divide-stone-200/80">
                 {devicesQuery.data?.devices.map((device) => {
                   const ips = device.addresses.map((a) => a.ip);
                   const macs = Array.from(
@@ -152,11 +152,11 @@ export function DevicesPage() {
                   );
 
                   return (
-                    <tr key={device.id} className="hover:bg-zinc-800/30">
+                    <tr key={device.id} className="hover:bg-stone-50">
                       <td className="whitespace-nowrap px-4 py-3 font-mono-tabular">
                         <Link
                           to={`/devices/${encodeURIComponent(device.id)}`}
-                          className="font-medium text-sky-400 hover:underline"
+                          className="font-medium text-sky-700 hover:underline"
                         >
                           {device.id}
                         </Link>
@@ -164,17 +164,17 @@ export function DevicesPage() {
                       <td className="whitespace-nowrap px-4 py-3">
                         <StatusBadge status={device.status} />
                       </td>
-                      <td className="px-4 py-3 text-zinc-200">
+                      <td className="px-4 py-3 text-stone-800">
                         {device.hostnames.length > 0 ? device.hostnames.join(', ') : '—'}
                       </td>
-                      <td className="px-4 py-3 text-zinc-300">{device.vendor ?? '—'}</td>
-                      <td className="px-4 py-3 font-mono-tabular text-zinc-200">
+                      <td className="px-4 py-3 text-stone-700">{device.vendor ?? '—'}</td>
+                      <td className="px-4 py-3 font-mono-tabular text-stone-800">
                         {ips.length > 0 ? ips.join(', ') : '—'}
                       </td>
-                      <td className="px-4 py-3 font-mono-tabular text-zinc-300">
+                      <td className="px-4 py-3 font-mono-tabular text-stone-700">
                         {macs.length > 0 ? macs.join(', ') : '—'}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-3 font-mono-tabular text-zinc-400">
+                      <td className="whitespace-nowrap px-4 py-3 font-mono-tabular text-stone-500">
                         {device.last_seen_utc}
                       </td>
                     </tr>
@@ -185,7 +185,7 @@ export function DevicesPage() {
           </div>
 
           {/* Pagination Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 px-4 py-3 text-xs text-zinc-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-stone-200 bg-stone-50/70 px-4 py-3 text-xs text-stone-600">
             <span>
               Showing {devicesQuery.data?.devices.length ?? 0} of {total} device(s) (page{' '}
               {page + 1} of {totalPages})
@@ -195,7 +195,7 @@ export function DevicesPage() {
                 type="button"
                 disabled={page === 0}
                 onClick={() => setPage((p) => Math.max(0, p - 1))}
-                className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1 text-stone-700 hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
                 Previous
@@ -204,7 +204,7 @@ export function DevicesPage() {
                 type="button"
                 disabled={offset + PAGE_SIZE >= total}
                 onClick={() => setPage((p) => p + 1)}
-                className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-zinc-200 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1 text-stone-700 hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 Next
                 <ChevronRight className="h-3.5 w-3.5" />

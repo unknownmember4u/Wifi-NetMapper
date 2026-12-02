@@ -26,9 +26,12 @@ export interface TopologyGraphEdgeData extends Record<string, unknown> {
 export type TopologyFlowNode = Node<TopologyGraphNodeData, 'topologyNode'>;
 export type TopologyFlowEdge = Edge<TopologyGraphEdgeData, 'topologyEdge'>;
 
+export type TopologyStatusFilter = 'all' | 'online' | 'offline';
+
 export interface BuildTopologyGraphOptions {
   selectedNodeId?: string | null;
   searchQuery?: string;
+  statusFilter?: TopologyStatusFilter;
   deviceStatusById?: ReadonlyMap<string, string>;
   localInterfaceState?: string | null;
   positionOverrides?: ReadonlyMap<string, { x: number; y: number }>;
@@ -126,12 +129,12 @@ function getNodeSubtitle(node: TopologyNode): string {
 
 function getEdgeStrokeColor(edge: TopologyEdge, isHighlighted: boolean): string {
   if (edge.relation !== 'observed') {
-    return isHighlighted ? '#fcd34d' : '#fbbf24';
+    return isHighlighted ? '#b45309' : '#d97706';
   }
   if (edge.edge_type === 'default_gateway') {
-    return isHighlighted ? '#6ee7b7' : '#34d399';
+    return isHighlighted ? '#047857' : '#059669';
   }
-  return isHighlighted ? '#7dd3fc' : '#38bdf8';
+  return isHighlighted ? '#0369a1' : '#0284c7';
 }
 
 function pairKey(source: string, target: string): string {
@@ -193,13 +196,23 @@ export function buildTopologyGraph(
   const {
     selectedNodeId = null,
     searchQuery = '',
+    statusFilter = 'all',
     deviceStatusById,
     localInterfaceState = null,
     positionOverrides,
   } = options;
 
-  const rawNodes = Object.values(topology.nodes);
-  const rawEdges = Object.values(topology.edges).sort((a, b) => a.id.localeCompare(b.id));
+  const rawNodes = Object.values(topology.nodes).filter((node) => {
+    if (statusFilter === 'all' || node.kind === 'local_interface') {
+      return true;
+    }
+    const status = deviceStatusById?.get(node.id)?.toLowerCase();
+    return status === statusFilter;
+  });
+  const visibleNodeIds = new Set(rawNodes.map((n) => n.id));
+  const rawEdges = Object.values(topology.edges)
+    .filter((edge) => visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target))
+    .sort((a, b) => a.id.localeCompare(b.id));
 
   const trimmedQuery = searchQuery.trim();
   const hasActiveSearch = trimmedQuery.length > 0;

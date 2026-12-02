@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppProviders } from '../../../app/providers';
 import { AppRoutes } from '../../../app/router';
 import type { TopologyResponse } from '../../../types/api';
@@ -213,6 +213,18 @@ describe('TopologyPage interactive UI', () => {
     window.localStorage.clear();
     socketRef.current = null;
 
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      width: 800,
+      height: 600,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      left: 0,
+      toJSON: () => ({}),
+    });
+
     class StubWebSocket {
       onopen: ((ev: Event) => void) | null = null;
       onmessage: ((ev: MessageEvent) => void) | null = null;
@@ -225,6 +237,10 @@ describe('TopologyPage interactive UI', () => {
       close() {}
     }
     vi.stubGlobal('WebSocket', StubWebSocket);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   it('renders interactive nodes, controls, legend, search highlight, and inspector without auto-scanning', async () => {
@@ -296,6 +312,26 @@ describe('TopologyPage interactive UI', () => {
                     first_seen_utc: '2023-11-14 22:13:20 UTC',
                     last_seen_utc: '2023-11-14 22:13:25 UTC',
                     addresses: [],
+                    services: [
+                      {
+                        protocol: 'tcp',
+                        port: 22,
+                        name: 'ssh',
+                        first_seen_ms: 1700000000000,
+                        last_seen_ms: 1700000005000,
+                        first_seen_utc: '2023-11-14 22:13:20 UTC',
+                        last_seen_utc: '2023-11-14 22:13:25 UTC',
+                      },
+                      {
+                        protocol: 'tcp',
+                        port: 80,
+                        name: 'http',
+                        first_seen_ms: 1700000000000,
+                        last_seen_ms: 1700000005000,
+                        first_seen_utc: '2023-11-14 22:13:20 UTC',
+                        last_seen_utc: '2023-11-14 22:13:25 UTC',
+                      },
+                    ],
                   },
                   {
                     id: 'mac:aa:bb:cc:dd:ee:02',
@@ -344,27 +380,54 @@ describe('TopologyPage interactive UI', () => {
     await user.click(screen.getByRole('button', { name: /Clear search/i }));
     expect(screen.queryByTestId('topology-search-count')).not.toBeInTheDocument();
 
-    // Select Gateway node -> inspector opens with evidence & related edges
+    // Select Gateway node -> inspector opens with evidence, services & related edges
     fireEvent.click(screen.getByTestId('topology-node-mac:00:11:22:33:44:01'));
     const inspector = await screen.findByTestId('node-inspector-panel');
     expect(inspector).toHaveTextContent('mac:00:11:22:33:44:01');
     expect(inspector).toHaveTextContent('MikroTik');
     expect(inspector).toHaveTextContent('192.168.1.1');
+    expect(inspector).toHaveTextContent('Discovered Services (2)');
+    expect(inspector).toHaveTextContent('tcp/22 · ssh');
+    expect(inspector).toHaveTextContent('tcp/80 · http');
     expect(inspector).toHaveTextContent('Related Edges (3)');
     expect(inspector).toHaveTextContent('Active IPv4 default route via 192.168.1.1 on dev wlp2s0');
     expect(inspector).toHaveTextContent('inferred · 72% inferred');
 
-    // Select sparse-metadata node -> clean fallback text for missing fields
-    fireEvent.click(screen.getByTestId('topology-node-ip:192.168.1.99'));
-    expect(inspector).toHaveTextContent('ip:192.168.1.99');
-    expect(inspector).toHaveTextContent('Unknown vendor');
-    expect(inspector).toHaveTextContent('None reported');
-    expect(inspector).toHaveTextContent('None resolved');
-    expect(inspector).toHaveTextContent('Not reported');
-
     // Close inspector
     await user.click(screen.getByRole('button', { name: /Close node inspector/i }));
     expect(screen.queryByTestId('node-inspector-panel')).not.toBeInTheDocument();
+
+    // Select sparse-metadata node -> clean fallback text for missing fields
+    fireEvent.click(screen.getByTestId('topology-node-ip:192.168.1.99'));
+    const sparseInspector = await screen.findByTestId('node-inspector-panel');
+    expect(sparseInspector).toHaveTextContent('ip:192.168.1.99');
+    expect(sparseInspector).toHaveTextContent('Unknown vendor');
+    expect(sparseInspector).toHaveTextContent('None reported');
+    expect(sparseInspector).toHaveTextContent('None resolved');
+    expect(sparseInspector).toHaveTextContent('Not reported');
+
+    // Close inspector again
+    await user.click(screen.getByRole('button', { name: /Close node inspector/i }));
+    expect(screen.queryByTestId('node-inspector-panel')).not.toBeInTheDocument();
+
+    // Status filter hides non-matching remote nodes while preserving local interface context
+    await user.click(screen.getByRole('button', { name: 'offline' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('topology-node-mac:00:11:22:33:44:01')).not.toBeInTheDocument();
+      expect(screen.getByTestId('topology-node-mac:aa:bb:cc:dd:ee:02')).toBeInTheDocument();
+      expect(screen.getByTestId('topology-node-interface:wlp2s0')).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole('button', { name: 'all' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('topology-node-mac:00:11:22:33:44:01')).toBeInTheDocument();
+    });
+
+    // Export JSON creates downloadable object URL safely
+    const createUrlSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-topology');
+    const revokeUrlSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    await user.click(screen.getByRole('button', { name: /Export JSON/i }));
+    expect(createUrlSpy).toHaveBeenCalledTimes(1);
+    expect(revokeUrlSpy).toHaveBeenCalledWith('blob:mock-topology');
 
     // Graph controls are interactive and safe
     await user.click(screen.getByRole('button', { name: /Zoom in/i }));
@@ -401,7 +464,7 @@ describe('TopologyPage interactive UI', () => {
     await waitFor(() => {
       expect(screen.getByTestId('topology-node-mac:aa:bb:cc:dd:ee:03')).toBeInTheDocument();
     });
-  });
+  }, 15_000);
 
   it('handles empty topology and API failure error states cleanly', async () => {
     let failTopology = true;

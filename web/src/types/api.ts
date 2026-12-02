@@ -24,11 +24,31 @@ export interface InterfaceSummary {
   ipv6: string[];
 }
 
+export interface WirelessSummary {
+  ssid: string | null;
+  bssid: string | null;
+  frequency_mhz: number | null;
+  signal_dbm: number | null;
+  link_quality: number | null;
+  tx_bitrate: string | null;
+}
+
 export interface NetworkResponse {
   interface: InterfaceSummary;
   address: string;
   subnet: string;
   gateway: string;
+  wireless?: WirelessSummary | null;
+}
+
+export interface ServiceResponse {
+  protocol: string;
+  port: number;
+  name: string | null;
+  first_seen_ms: number;
+  last_seen_ms: number;
+  first_seen_utc: string;
+  last_seen_utc: string;
 }
 
 export interface AddressResponse {
@@ -51,6 +71,7 @@ export interface DeviceResponse {
   first_seen_utc: string;
   last_seen_utc: string;
   addresses: AddressResponse[];
+  services?: ServiceResponse[];
 }
 
 export interface PaginationMeta {

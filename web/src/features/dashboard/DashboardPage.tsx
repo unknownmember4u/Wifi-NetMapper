@@ -96,21 +96,21 @@ export function DashboardPage() {
     <div className="space-y-6">
       {/* Top action/status bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-xs text-zinc-400">
+        <div className="text-xs text-stone-600">
           Last successful refresh:{' '}
-          <span className="font-mono-tabular text-zinc-200">
+          <span className="font-mono-tabular text-stone-900">
             {formatRefreshTime(lastUpdatedMs)}
           </span>
-          <span className="mx-2 text-zinc-700">|</span>
-          Live stream: <span className="text-zinc-200">{wsStatus}</span>
+          <span className="mx-2 text-stone-300">|</span>
+          Live stream: <span className="text-stone-900">{wsStatus}</span>
           {liveEvents.length > 0 && (
-            <span className="ml-2 text-sky-400">({liveEvents.length} live event(s) in session)</span>
+            <span className="ml-2 text-sky-700">({liveEvents.length} live event(s) in session)</span>
           )}
         </div>
         <button
           type="button"
           onClick={handleRefreshAll}
-          className="inline-flex items-center gap-1.5 rounded border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+          className="inline-flex items-center gap-1.5 rounded border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 shadow-xs hover:bg-stone-100"
         >
           <RefreshCw className="h-3.5 w-3.5" />
           Refresh
@@ -131,27 +131,27 @@ export function DashboardPage() {
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-          <p className="text-xs font-medium text-zinc-400">Total Persisted Devices</p>
-          <p className="mt-2 font-mono-tabular text-2xl font-semibold text-zinc-100">
+        <div className="rounded-lg border border-stone-200 bg-white p-4 shadow-xs">
+          <p className="text-xs font-medium text-stone-500">Total Persisted Devices</p>
+          <p className="mt-2 font-mono-tabular text-2xl font-semibold text-stone-900">
             {totalDevicesQuery.isSuccess ? totalDevicesQuery.data.pagination.total : '—'}
           </p>
         </div>
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-          <p className="text-xs font-medium text-zinc-400">Online Devices</p>
-          <p className="mt-2 font-mono-tabular text-2xl font-semibold text-emerald-400">
+        <div className="rounded-lg border border-stone-200 bg-white p-4 shadow-xs">
+          <p className="text-xs font-medium text-stone-500">Online Devices</p>
+          <p className="mt-2 font-mono-tabular text-2xl font-semibold text-emerald-700">
             {onlineDevicesQuery.isSuccess ? onlineDevicesQuery.data.pagination.total : '—'}
           </p>
         </div>
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-          <p className="text-xs font-medium text-zinc-400">Offline Devices</p>
-          <p className="mt-2 font-mono-tabular text-2xl font-semibold text-rose-400">
+        <div className="rounded-lg border border-stone-200 bg-white p-4 shadow-xs">
+          <p className="text-xs font-medium text-stone-500">Offline Devices</p>
+          <p className="mt-2 font-mono-tabular text-2xl font-semibold text-rose-700">
             {offlineDevicesQuery.isSuccess ? offlineDevicesQuery.data.pagination.total : '—'}
           </p>
         </div>
-        <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-          <p className="text-xs font-medium text-zinc-400">Unknown-Status Devices</p>
-          <p className="mt-2 font-mono-tabular text-2xl font-semibold text-zinc-300">
+        <div className="rounded-lg border border-stone-200 bg-white p-4 shadow-xs">
+          <p className="text-xs font-medium text-stone-500">Unknown-Status Devices</p>
+          <p className="mt-2 font-mono-tabular text-2xl font-semibold text-stone-700">
             {unknownDevicesQuery.isSuccess ? unknownDevicesQuery.data.pagination.total : '—'}
           </p>
         </div>
@@ -159,9 +159,9 @@ export function DashboardPage() {
 
       {/* Health & Network Context */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <section className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
+        <section className="rounded-lg border border-stone-200 bg-white p-4 shadow-xs">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-zinc-200">Backend Health</h2>
+            <h2 className="text-sm font-semibold text-stone-900">Backend Health</h2>
             {healthQuery.isSuccess ? (
               <StatusBadge status={healthQuery.data.status} />
             ) : (
@@ -170,14 +170,14 @@ export function DashboardPage() {
           </div>
           {healthQuery.isSuccess ? (
             <dl className="grid grid-cols-2 gap-y-2 text-xs">
-              <dt className="text-zinc-400">Service Status</dt>
-              <dd className="font-mono-tabular text-zinc-200">{healthQuery.data.status}</dd>
-              <dt className="text-zinc-400">Database</dt>
-              <dd className="font-mono-tabular text-zinc-200">{healthQuery.data.database}</dd>
-              <dt className="text-zinc-400">API Version</dt>
-              <dd className="font-mono-tabular text-zinc-200">v{healthQuery.data.version}</dd>
-              <dt className="text-zinc-400">Endpoint</dt>
-              <dd className="truncate font-mono-tabular text-zinc-300">{apiBaseUrl}</dd>
+              <dt className="text-stone-500">Service Status</dt>
+              <dd className="font-mono-tabular text-stone-800">{healthQuery.data.status}</dd>
+              <dt className="text-stone-500">Database</dt>
+              <dd className="font-mono-tabular text-stone-800">{healthQuery.data.database}</dd>
+              <dt className="text-stone-500">API Version</dt>
+              <dd className="font-mono-tabular text-stone-800">v{healthQuery.data.version}</dd>
+              <dt className="text-stone-500">Endpoint</dt>
+              <dd className="truncate font-mono-tabular text-stone-700">{apiBaseUrl}</dd>
             </dl>
           ) : (
             <ErrorState
@@ -191,9 +191,9 @@ export function DashboardPage() {
           )}
         </section>
 
-        <section className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
+        <section className="rounded-lg border border-stone-200 bg-white p-4 shadow-xs">
           <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-zinc-200">Active Network Context</h2>
+            <h2 className="text-sm font-semibold text-stone-900">Active Network Context</h2>
             {networkQuery.isSuccess ? (
               <StatusBadge status={networkQuery.data.interface.state} />
             ) : (
@@ -204,16 +204,26 @@ export function DashboardPage() {
             <LoadingState message="Inspecting network context..." />
           ) : networkQuery.isSuccess ? (
             <dl className="grid grid-cols-2 gap-y-2 text-xs">
-              <dt className="text-zinc-400">Interface</dt>
-              <dd className="font-mono-tabular text-zinc-200">
+              <dt className="text-stone-500">Interface</dt>
+              <dd className="font-mono-tabular text-stone-800">
                 {networkQuery.data.interface.name}
               </dd>
-              <dt className="text-zinc-400">Local IP Address</dt>
-              <dd className="font-mono-tabular text-zinc-200">{networkQuery.data.address}</dd>
-              <dt className="text-zinc-400">Subnet</dt>
-              <dd className="font-mono-tabular text-zinc-200">{networkQuery.data.subnet}</dd>
-              <dt className="text-zinc-400">Default Gateway</dt>
-              <dd className="font-mono-tabular text-zinc-200">{networkQuery.data.gateway}</dd>
+              <dt className="text-stone-500">Local IP Address</dt>
+              <dd className="font-mono-tabular text-stone-800">{networkQuery.data.address}</dd>
+              <dt className="text-stone-500">Subnet</dt>
+              <dd className="font-mono-tabular text-stone-800">{networkQuery.data.subnet}</dd>
+              <dt className="text-stone-500">Default Gateway</dt>
+              <dd className="font-mono-tabular text-stone-800">{networkQuery.data.gateway}</dd>
+              {networkQuery.data.wireless && (
+                <>
+                  <dt className="text-stone-500">Wi-Fi Link</dt>
+                  <dd className="font-mono-tabular text-stone-800">
+                    {networkQuery.data.wireless.ssid ?? 'Associated'}
+                    {networkQuery.data.wireless.signal_dbm !== null &&
+                      ` (${networkQuery.data.wireless.signal_dbm} dBm)`}
+                  </dd>
+                </>
+              )}
             </dl>
           ) : (
             <EmptyState title="No Active Network Context" description={networkUnavailableMsg} />
@@ -222,10 +232,10 @@ export function DashboardPage() {
       </div>
 
       {/* Latest Events */}
-      <section className="rounded-lg border border-zinc-800 bg-zinc-900/50">
-        <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
-          <h2 className="text-sm font-semibold text-zinc-200">Latest Monitoring Events</h2>
-          <Link to="/events" className="text-xs font-medium text-sky-400 hover:text-sky-300">
+      <section className="rounded-lg border border-stone-200 bg-white shadow-xs">
+        <div className="flex items-center justify-between border-b border-stone-200 px-4 py-3">
+          <h2 className="text-sm font-semibold text-stone-900">Latest Monitoring Events</h2>
+          <Link to="/events" className="text-xs font-medium text-sky-700 hover:text-sky-800">
             View all events
           </Link>
         </div>
@@ -252,35 +262,35 @@ export function DashboardPage() {
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
-                  <tr className="border-b border-zinc-800 text-zinc-400">
+                  <tr className="border-b border-stone-200 text-stone-500">
                     <th className="pb-2 pr-4 font-medium">Timestamp</th>
                     <th className="pb-2 pr-4 font-medium">Event Type</th>
                     <th className="pb-2 pr-4 font-medium">Device ID</th>
                     <th className="pb-2 font-medium">Metadata</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-zinc-800/70">
+                <tbody className="divide-y divide-stone-200/80">
                   {eventsQuery.data?.events.map((ev) => (
-                    <tr key={ev.id} className="hover:bg-zinc-800/30">
-                      <td className="whitespace-nowrap py-2.5 pr-4 font-mono-tabular text-zinc-400">
+                    <tr key={ev.id} className="hover:bg-stone-50">
+                      <td className="whitespace-nowrap py-2.5 pr-4 font-mono-tabular text-stone-500">
                         {ev.timestamp_utc}
                       </td>
-                      <td className="whitespace-nowrap py-2.5 pr-4 font-mono-tabular text-zinc-200">
+                      <td className="whitespace-nowrap py-2.5 pr-4 font-mono-tabular text-stone-800">
                         {ev.event_type}
                       </td>
                       <td className="whitespace-nowrap py-2.5 pr-4 font-mono-tabular">
                         {ev.device_id ? (
                           <Link
                             to={`/devices/${encodeURIComponent(ev.device_id)}`}
-                            className="text-sky-400 hover:underline"
+                            className="text-sky-700 hover:underline"
                           >
                             {ev.device_id}
                           </Link>
                         ) : (
-                          <span className="text-zinc-500">—</span>
+                          <span className="text-stone-400">—</span>
                         )}
                       </td>
-                      <td className="max-w-md truncate py-2.5 font-mono-tabular text-zinc-400">
+                      <td className="max-w-md truncate py-2.5 font-mono-tabular text-stone-600">
                         {JSON.stringify(ev.metadata)}
                       </td>
                     </tr>

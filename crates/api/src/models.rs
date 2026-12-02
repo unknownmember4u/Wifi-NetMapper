@@ -1,6 +1,6 @@
-use database::{AddressRow, DeviceRow, EventRow, format_timestamp_utc};
+use database::{AddressRow, DeviceRow, EventRow, ServiceRow, format_timestamp_utc};
 use monitor::{MonitoringEvent, MonitoringEventType};
-use scanner::interface::{InterfaceState, NetworkContext};
+use scanner::interface::{InterfaceState, NetworkContext, get_wireless_info};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use topology::{TopologyEdge, TopologyGraph, TopologyNode};
@@ -22,12 +22,24 @@ pub struct InterfaceSummary {
     pub ipv6: Vec<String>,
 }
 
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WirelessSummary {
+    pub ssid: Option<String>,
+    pub bssid: Option<String>,
+    pub frequency_mhz: Option<u32>,
+    pub signal_dbm: Option<i32>,
+    pub link_quality: Option<u32>,
+    pub tx_bitrate: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NetworkResponse {
     pub interface: InterfaceSummary,
     pub address: String,
     pub subnet: String,
     pub gateway: String,
+    #[serde(default)]
+    pub wireless: Option<WirelessSummary>,
 }
 
 impl From<&NetworkContext> for NetworkResponse {
@@ -38,6 +50,15 @@ impl From<&NetworkContext> for NetworkResponse {
             InterfaceState::Unknown => "unknown",
         }
         .to_string();
+
+        let wireless = get_wireless_info(&ctx.interface.name).map(|w| WirelessSummary {
+            ssid: w.ssid,
+            bssid: w.bssid,
+            frequency_mhz: w.frequency_mhz,
+            signal_dbm: w.signal_dbm,
+            link_quality: w.link_quality,
+            tx_bitrate: w.tx_bitrate,
+        });
 
         Self {
             interface: InterfaceSummary {
@@ -51,6 +72,7 @@ impl From<&NetworkContext> for NetworkResponse {
             address: ctx.address.to_string(),
             subnet: ctx.network.to_string(),
             gateway: ctx.gateway.to_string(),
+            wireless,
         }
     }
 }
@@ -81,6 +103,31 @@ impl From<AddressRow> for AddressResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct ServiceResponse {
+    pub protocol: String,
+    pub port: u16,
+    pub name: Option<String>,
+    pub first_seen_ms: i64,
+    pub last_seen_ms: i64,
+    pub first_seen_utc: String,
+    pub last_seen_utc: String,
+}
+
+impl From<ServiceRow> for ServiceResponse {
+    fn from(row: ServiceRow) -> Self {
+        Self {
+            protocol: row.protocol,
+            port: row.port,
+            name: row.name,
+            first_seen_ms: row.first_seen_ms,
+            last_seen_ms: row.last_seen_ms,
+            first_seen_utc: format_timestamp_utc(row.first_seen_ms),
+            last_seen_utc: format_timestamp_utc(row.last_seen_ms),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct DeviceResponse {
     pub id: String,
     pub vendor: Option<String>,
@@ -91,10 +138,20 @@ pub struct DeviceResponse {
     pub first_seen_utc: String,
     pub last_seen_utc: String,
     pub addresses: Vec<AddressResponse>,
+    #[serde(default)]
+    pub services: Vec<ServiceResponse>,
 }
 
 impl DeviceResponse {
     pub fn from_rows(row: DeviceRow, addresses: Vec<AddressRow>) -> Self {
+        Self::from_rows_with_services(row, addresses, Vec::new())
+    }
+
+    pub fn from_rows_with_services(
+        row: DeviceRow,
+        addresses: Vec<AddressRow>,
+        services: Vec<ServiceRow>,
+    ) -> Self {
         let hostnames = row.hostnames().unwrap_or_default();
         Self {
             id: row.id,
@@ -106,6 +163,7 @@ impl DeviceResponse {
             first_seen_utc: format_timestamp_utc(row.first_seen_ms),
             last_seen_utc: format_timestamp_utc(row.last_seen_ms),
             addresses: addresses.into_iter().map(AddressResponse::from).collect(),
+            services: services.into_iter().map(ServiceResponse::from).collect(),
         }
     }
 }

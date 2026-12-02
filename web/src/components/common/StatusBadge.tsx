@@ -4,16 +4,16 @@ interface StatusBadgeProps {
 }
 
 const STYLE_MAP: Record<string, string> = {
-  online: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
-  connected: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
-  ok: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
-  up: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
-  offline: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
-  disconnected: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
-  down: 'bg-rose-500/10 text-rose-400 border-rose-500/30',
-  reconnecting: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
-  connecting: 'bg-sky-500/10 text-sky-400 border-sky-500/30',
-  unknown: 'bg-zinc-500/10 text-zinc-300 border-zinc-600/40',
+  online: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  connected: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  ok: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  up: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  offline: 'bg-rose-50 text-rose-800 border-rose-200',
+  disconnected: 'bg-rose-50 text-rose-800 border-rose-200',
+  down: 'bg-rose-50 text-rose-800 border-rose-200',
+  reconnecting: 'bg-amber-50 text-amber-800 border-amber-200',
+  connecting: 'bg-sky-50 text-sky-800 border-sky-200',
+  unknown: 'bg-stone-100 text-stone-700 border-stone-300',
 };
 
 export function StatusBadge({ status, label }: StatusBadgeProps) {

@@ -10,18 +10,20 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    ORIGIN, VARY,
+    CONTENT_TYPE, ORIGIN, VARY,
 };
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use database::DeviceStore;
+use monitor::{MonitoringEvent, MonitoringEventType};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path as StdPath, PathBuf};
 use std::time::{Instant, SystemTime};
 use tokio::task;
 
@@ -99,8 +101,93 @@ pub fn build_router(state: AppState) -> Router {
             post(trigger_scan).layer(DefaultBodyLimit::max(MAX_SCAN_BODY_BYTES)),
         )
         .route("/api/v1/ws/events", get(ws_events_handler))
+        .fallback(serve_spa)
         .layer(middleware::from_fn(loopback_cors))
         .with_state(state)
+}
+
+fn content_type_for_path(path: &StdPath) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "application/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("ico") => "image/x-icon",
+        Some("woff2") => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_spa(State(state): State<AppState>, method: Method, uri: Uri) -> Response {
+    let raw_path = uri.path();
+    if raw_path == "/api" || raw_path.starts_with("/api/") || raw_path == "/ws" {
+        return ApiError::NotFound("API endpoint not found".to_string()).into_response();
+    }
+    if method != Method::GET && method != Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+
+    let Some(web_dir) = state.config.web_dir.clone() else {
+        return ApiError::NotFound("Frontend UI bundle is not configured".to_string())
+            .into_response();
+    };
+
+    let rel = raw_path.trim_start_matches('/').to_owned();
+    if rel.contains("..") || rel.contains('\\') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+
+    let served = task::spawn_blocking(move || -> Option<(&'static str, Vec<u8>)> {
+        let canonical_root = std::fs::canonicalize(&web_dir).ok()?;
+        let candidate = if rel.is_empty() {
+            canonical_root.join("index.html")
+        } else {
+            canonical_root.join(rel)
+        };
+
+        let target = if let Ok(canon) = std::fs::canonicalize(&candidate)
+            && canon.starts_with(&canonical_root)
+            && canon.is_file()
+        {
+            canon
+        } else {
+            let index = std::fs::canonicalize(canonical_root.join("index.html")).ok()?;
+            if !index.starts_with(&canonical_root) || !index.is_file() {
+                return None;
+            }
+            index
+        };
+
+        let bytes = std::fs::read(&target).ok()?;
+        Some((content_type_for_path(&target), bytes))
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let Some((mime, bytes)) = served else {
+        return ApiError::NotFound("Frontend UI bundle is not available".to_string())
+            .into_response();
+    };
+
+    let body = if method == Method::HEAD {
+        axum::body::Body::empty()
+    } else {
+        axum::body::Body::from(bytes)
+    };
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(CONTENT_TYPE, HeaderValue::from_static(mime))
+        .body(body)
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 const ALLOWED_LOOPBACK_PORTS: &[&str] = &["5173", "4173", "8080"];
@@ -301,7 +388,8 @@ async fn list_devices(
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {
             let addrs = store.list_addresses(&row.id).map_err(ApiError::from_db)?;
-            items.push(DeviceResponse::from_rows(row, addrs));
+            let svcs = store.list_services(&row.id).unwrap_or_default();
+            items.push(DeviceResponse::from_rows_with_services(row, addrs, svcs));
         }
         Ok((items, total))
     })
@@ -326,7 +414,8 @@ async fn get_device(
     let device = run_db(state.config.db_path.clone(), move |store| {
         let row = store.get_device(&id).map_err(ApiError::from_db)?;
         let addrs = store.list_addresses(&row.id).map_err(ApiError::from_db)?;
-        Ok(DeviceResponse::from_rows(row, addrs))
+        let svcs = store.list_services(&row.id).unwrap_or_default();
+        Ok(DeviceResponse::from_rows_with_services(row, addrs, svcs))
     })
     .await?;
 
@@ -496,25 +585,99 @@ async fn trigger_scan(
         .map(|raw| sanitize_scan_failure(raw))
         .collect();
 
-    let (persisted, failed_persists) = run_db(state.config.db_path.clone(), move |mut store| {
-        let results = store.upsert_devices(&devices);
-        let mut ok_count = 0usize;
-        let mut err_count = 0usize;
-        for res in results {
-            match res {
-                Ok(()) => ok_count += 1,
-                Err(e) => {
-                    err_count += 1;
-                    tracing::warn!("Failed to persist scanned device: {}", e);
+    let timestamp_ms = database::system_time_to_ms(SystemTime::now()).unwrap_or(0);
+
+    let (persisted, failed_persists, emitted_events) =
+        run_db(state.config.db_path.clone(), move |mut store| {
+            let mut ok_count = 0usize;
+            let mut err_count = 0usize;
+            let mut events = Vec::new();
+
+            for dev in &devices {
+                let prev_row = store.get_device(&dev.id).ok();
+                let prev_ips: BTreeSet<String> = if prev_row.is_some() {
+                    store
+                        .list_addresses(&dev.id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|a| a.ip)
+                        .collect()
+                } else {
+                    BTreeSet::new()
+                };
+
+                match store.upsert_device(dev) {
+                    Ok(()) => {
+                        ok_count += 1;
+                        let new_ips: BTreeSet<String> =
+                            dev.ip_addresses.iter().map(ToString::to_string).collect();
+                        if let Some(prev) = prev_row {
+                            let prev_hosts: BTreeSet<String> =
+                                prev.hostnames().unwrap_or_default().into_iter().collect();
+                            let hosts_changed =
+                                dev.hostnames.iter().any(|h| !prev_hosts.contains(h));
+                            let vendor_changed = dev.vendor.is_some() && dev.vendor != prev.vendor;
+                            let ips_changed = new_ips.iter().any(|ip| !prev_ips.contains(ip));
+                            let was_offline = prev.status != "online";
+                            if hosts_changed || vendor_changed || ips_changed || was_offline {
+                                let meta = serde_json::json!({
+                                    "source": "manual_scan",
+                                    "vendor": dev.vendor,
+                                    "hostnames": dev.hostnames,
+                                    "ip_addresses": new_ips,
+                                });
+                                let ev = MonitoringEvent::new(
+                                    dev.id.clone(),
+                                    MonitoringEventType::DeviceChanged,
+                                    timestamp_ms,
+                                    meta,
+                                );
+                                let _ = store.insert_event(
+                                    Some(&ev.device_id),
+                                    ev.event_type.as_str(),
+                                    ev.timestamp_ms,
+                                    &ev.metadata,
+                                );
+                                events.push(ev);
+                            }
+                        } else {
+                            let meta = serde_json::json!({
+                                "source": "manual_scan",
+                                "vendor": dev.vendor,
+                                "hostnames": dev.hostnames,
+                                "ip_addresses": new_ips,
+                            });
+                            let ev = MonitoringEvent::new(
+                                dev.id.clone(),
+                                MonitoringEventType::DeviceFirstObserved,
+                                timestamp_ms,
+                                meta,
+                            );
+                            let _ = store.insert_event(
+                                Some(&ev.device_id),
+                                ev.event_type.as_str(),
+                                ev.timestamp_ms,
+                                &ev.metadata,
+                            );
+                            events.push(ev);
+                        }
+                    }
+                    Err(e) => {
+                        err_count += 1;
+                        tracing::warn!("Failed to persist scanned device: {}", e);
+                    }
                 }
             }
-        }
-        Ok((ok_count, err_count))
-    })
-    .await?;
+
+            Ok((ok_count, err_count, events))
+        })
+        .await?;
+
+    for ev in emitted_events {
+        let _ = state.event_tx.send(ev);
+    }
 
     let duration_ms = started.elapsed().as_millis() as u64;
-    let timestamp_ms = database::system_time_to_ms(SystemTime::now()).unwrap_or(0);
 
     Ok(Json(ScanResponse {
         status: "completed".to_string(),

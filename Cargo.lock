@@ -332,6 +332,10 @@ dependencies = [
 [[package]]
 name = "discovery"
 version = "0.1.0"
+dependencies = [
+ "scanner",
+ "tokio",
+]
 
 [[package]]
 name = "dns-lookup"
@@ -385,7 +389,6 @@ version = "0.1.0"
 dependencies = [
  "dns-lookup",
  "scanner",
- "serde",
  "serde_json",
  "tokio",
 ]
@@ -729,6 +732,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "database",
+ "discovery",
  "fingerprint",
  "scanner",
  "serde",

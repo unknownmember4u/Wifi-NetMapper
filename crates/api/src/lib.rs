@@ -9,7 +9,8 @@ pub use error::{ApiError, ErrorDetail, ErrorResponse};
 pub use models::{
     AddressResponse, DeviceEventsResponse, DeviceResponse, DevicesListResponse, EventResponse,
     EventsListResponse, HealthResponse, InterfaceSummary, NetworkResponse, PaginationMeta,
-    ScanMethodFailure, ScanResponse, TopologyResponse, WsEventMessage,
+    ScanMethodFailure, ScanResponse, ServiceResponse, TopologyResponse, WirelessSummary,
+    WsEventMessage,
 };
 pub use routes::{build_router, sanitize_scan_failure};
 pub use state::{

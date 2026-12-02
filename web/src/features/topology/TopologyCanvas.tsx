@@ -20,6 +20,7 @@ import {
   buildTopologyGraph,
   type TopologyFlowEdge,
   type TopologyFlowNode,
+  type TopologyStatusFilter,
 } from './topologyGraph';
 
 const nodeTypes: NodeTypes = {
@@ -34,20 +35,24 @@ interface TopologyCanvasProps {
   topology: TopologyResponse;
   selectedNodeId: string | null;
   searchQuery: string;
+  statusFilter: TopologyStatusFilter;
   deviceStatusById: ReadonlyMap<string, string>;
   localInterfaceState: string | null;
   onSelectNode: (nodeId: string | null) => void;
   onSearchChange: (nextQuery: string) => void;
+  onStatusFilterChange: (nextFilter: TopologyStatusFilter) => void;
 }
 
 function TopologyCanvasInner({
   topology,
   selectedNodeId,
   searchQuery,
+  statusFilter,
   deviceStatusById,
   localInterfaceState,
   onSelectNode,
   onSearchChange,
+  onStatusFilterChange,
 }: TopologyCanvasProps) {
   const reactFlow = useReactFlow<TopologyFlowNode, TopologyFlowEdge>();
   const [positionOverrides, setPositionOverrides] = useState<Map<string, XYPosition>>(
@@ -60,11 +65,20 @@ function TopologyCanvasInner({
       buildTopologyGraph(topology, {
         selectedNodeId,
         searchQuery,
+        statusFilter,
         deviceStatusById,
         localInterfaceState,
         positionOverrides,
       }),
-    [topology, selectedNodeId, searchQuery, deviceStatusById, localInterfaceState, positionOverrides],
+    [
+      topology,
+      selectedNodeId,
+      searchQuery,
+      statusFilter,
+      deviceStatusById,
+      localInterfaceState,
+      positionOverrides,
+    ],
   );
 
   // Sync stateful nodes array with computed graph while letting React Flow handle smooth drag updates.
@@ -139,12 +153,12 @@ function TopologyCanvasInner({
   const hasSearch = searchQuery.trim().length > 0;
 
   return (
-    <div className="overflow-hidden rounded-lg border border-zinc-800 bg-zinc-950">
+    <div className="overflow-hidden rounded-lg border border-stone-200 bg-white shadow-xs">
       {/* Graph Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 bg-zinc-900/70 px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 bg-stone-50/90 px-3.5 py-2.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <div className="relative min-w-48 flex-1 sm:max-w-xs">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-stone-400" />
             <input
               type="text"
               value={searchQuery}
@@ -157,7 +171,7 @@ function TopologyCanvasInner({
               }}
               placeholder="Search ID, IP, MAC, or hostname..."
               aria-label="Search topology nodes"
-              className="w-full rounded-md border border-zinc-700 bg-zinc-950 py-1.5 pr-3 pl-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-sky-500 focus:outline-none"
+              className="w-full rounded-md border border-stone-300 bg-white py-1.5 pr-3 pl-8 text-xs text-stone-900 placeholder:text-stone-400 focus:border-sky-600 focus:outline-none"
             />
           </div>
 
@@ -167,8 +181,8 @@ function TopologyCanvasInner({
                 data-testid="topology-search-count"
                 className={`rounded border px-2 py-1 font-mono-tabular text-[11px] ${
                   built.matchingNodeIds.length > 0
-                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
-                    : 'border-zinc-700 bg-zinc-900 text-zinc-400'
+                    ? 'border-amber-300 bg-amber-50 text-amber-800'
+                    : 'border-stone-300 bg-white text-stone-500'
                 }`}
               >
                 {built.matchingNodeIds.length} match
@@ -178,7 +192,7 @@ function TopologyCanvasInner({
                 <button
                   type="button"
                   onClick={handleFocusMatch}
-                  className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+                  className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-700 hover:bg-stone-100"
                 >
                   <LocateFixed className="h-3.5 w-3.5" />
                   Focus
@@ -188,7 +202,7 @@ function TopologyCanvasInner({
                 type="button"
                 aria-label="Clear search"
                 onClick={() => onSearchChange('')}
-                className="inline-flex items-center gap-1 rounded border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-600 hover:bg-stone-100 hover:text-stone-900"
               >
                 <X className="h-3.5 w-3.5" />
                 Clear
@@ -197,18 +211,40 @@ function TopologyCanvasInner({
           )}
         </div>
 
-        {/* Viewport Controls */}
+        {/* Viewport & Status Filter Controls */}
         <div
           role="toolbar"
           aria-label="Topology graph controls"
           className="flex flex-wrap items-center gap-1.5"
         >
+          <div
+            role="group"
+            aria-label="Topology status filter"
+            className="mr-1 inline-flex items-center rounded border border-stone-300 bg-white p-0.5 text-[11px]"
+          >
+            {(['all', 'online', 'offline'] as const).map((status) => (
+              <button
+                key={status}
+                type="button"
+                aria-pressed={statusFilter === status}
+                onClick={() => onStatusFilterChange(status)}
+                className={`rounded px-2 py-1 font-medium capitalize transition-colors ${
+                  statusFilter === status
+                    ? 'bg-stone-900 text-white'
+                    : 'text-stone-600 hover:text-stone-900'
+                }`}
+              >
+                {status}
+              </button>
+            ))}
+          </div>
+
           <button
             type="button"
             aria-label="Zoom in"
             title="Zoom in"
             onClick={handleZoomIn}
-            className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-700 hover:bg-stone-100"
           >
             <ZoomIn className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Zoom In</span>
@@ -218,7 +254,7 @@ function TopologyCanvasInner({
             aria-label="Zoom out"
             title="Zoom out"
             onClick={handleZoomOut}
-            className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-700 hover:bg-stone-100"
           >
             <ZoomOut className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Zoom Out</span>
@@ -228,7 +264,7 @@ function TopologyCanvasInner({
             aria-label="Fit graph to viewport"
             title="Fit view"
             onClick={handleFitView}
-            className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-700 hover:bg-stone-100"
           >
             <Maximize2 className="h-3.5 w-3.5" />
             <span>Fit View</span>
@@ -238,7 +274,7 @@ function TopologyCanvasInner({
             aria-label="Reset graph view"
             title="Reset layout and viewport"
             onClick={handleResetView}
-            className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded border border-stone-300 bg-white px-2.5 py-1.5 text-xs text-stone-700 hover:bg-stone-100"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Reset</span>
@@ -252,7 +288,7 @@ function TopologyCanvasInner({
         className="h-[460px] min-h-[420px] w-full sm:h-[540px] lg:h-[620px]"
       >
         <ReactFlow
-          className="dark bg-zinc-950"
+          className="bg-[#f7f6f2]"
           nodes={nodes}
           edges={built.edges}
           nodeTypes={nodeTypes}
@@ -270,7 +306,7 @@ function TopologyCanvasInner({
           onlyRenderVisibleElements={built.nodes.length > 60}
           proOptions={{ hideAttribution: true }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#27272a" />
+          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#d6d3d1" />
         </ReactFlow>
       </div>
     </div>

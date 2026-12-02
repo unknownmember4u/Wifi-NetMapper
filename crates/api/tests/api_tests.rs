@@ -1274,3 +1274,157 @@ async fn test_devices_status_search_filtering_and_loopback_cors() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_manual_scan_emits_ws_events_persists_services_and_serves_spa() {
+    let (_dir, db_path) = setup_temp_db();
+    let web_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(web_dir.path().join("assets")).unwrap();
+    std::fs::write(
+        web_dir.path().join("index.html"),
+        "<!doctype html><div id=\"root\"></div>",
+    )
+    .unwrap();
+    std::fs::write(
+        web_dir.path().join("assets/app.js"),
+        "console.log('netmapper');",
+    )
+    .unwrap();
+
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+
+    let mut discovered = make_device(
+        "mac:00:11:22:33:44:55",
+        Ipv4Addr::new(10, 0, 0, 50),
+        Some("00:11:22:33:44:55"),
+        1_700_000_000,
+    );
+    discovered.vendor = Some("Synology".to_string());
+    discovered.add_service("tcp", 443, Some("https".to_string()));
+    discovered.add_service("tcp", 22, Some("ssh".to_string()));
+
+    let state = AppState::new(
+        ApiConfig {
+            db_path: db_path.clone(),
+            web_dir: Some(web_dir.path().to_path_buf()),
+            ..ApiConfig::default()
+        },
+        shutdown_rx,
+    )
+    .with_network_provider(Arc::new(MockNetworkProvider::available(mock_context())))
+    .with_scan_runner(Arc::new(MockScanRunner {
+        devices: vec![discovered],
+        delay: Duration::ZERO,
+        started_notify: None,
+        release_notify: None,
+    }));
+
+    let mut ws_rx = state.event_tx.subscribe();
+    let app = build_router(state);
+
+    let scan_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/scan")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(scan_resp.status(), StatusCode::OK);
+
+    // Manual scan emits device_first_observed onto WebSocket broadcast channel & persists services
+    let ev = ws_rx.try_recv().unwrap();
+    assert_eq!(ev.device_id, "mac:00:11:22:33:44:55");
+    assert_eq!(
+        ev.event_type,
+        monitor::MonitoringEventType::DeviceFirstObserved
+    );
+
+    let dev_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/devices/mac:00:11:22:33:44:55")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dev_resp.status(), StatusCode::OK);
+    let dev_json = json_body(dev_resp).await;
+    let services = dev_json["services"].as_array().unwrap();
+    assert_eq!(services.len(), 2);
+    assert_eq!(services[0]["port"], 22);
+    assert_eq!(services[0]["name"], "ssh");
+    assert_eq!(services[1]["port"], 443);
+
+    // SPA static serving & client-side route fallback + path confinement
+    let root_resp = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(root_resp.status(), StatusCode::OK);
+    let root_bytes = axum::body::to_bytes(root_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&root_bytes).contains("id=\"root\""));
+
+    let route_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/topology")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(route_resp.status(), StatusCode::OK);
+
+    let js_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/assets/app.js")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(js_resp.status(), StatusCode::OK);
+    assert!(
+        js_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("javascript")
+    );
+
+    let missing_api = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/does-not-exist")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_api.status(), StatusCode::NOT_FOUND);
+
+    let traversal = app
+        .oneshot(
+            Request::builder()
+                .uri("/../../etc/passwd")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(traversal.status(), StatusCode::BAD_REQUEST);
+}

@@ -3,12 +3,45 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::task;
 
+const EMBEDDED_OUI_JSON: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/oui.json"));
+
+fn parse_oui_json(raw: &str) -> HashMap<String, String> {
+    let mut oui_db = HashMap::new();
+    if let Ok(json) = serde_json::from_str::<Value>(raw)
+        && let Some(obj) = json.as_object()
+    {
+        for (k, v) in obj {
+            if let Some(vendor) = v.as_str() {
+                let prefix = k.to_lowercase().replace('-', ":");
+                if prefix.len() >= 8 {
+                    oui_db.insert(prefix[0..8].to_string(), vendor.to_string());
+                }
+            }
+        }
+    }
+    oui_db
+}
+
+fn default_oui_db() -> Arc<HashMap<String, String>> {
+    static EMBEDDED_OUI: OnceLock<Arc<HashMap<String, String>>> = OnceLock::new();
+    if let Ok(path) = std::env::var("WIFI_NETMAPPER_OUI_PATH")
+        && let Ok(data) = fs::read_to_string(path)
+    {
+        let custom = parse_oui_json(&data);
+        if !custom.is_empty() {
+            return Arc::new(custom);
+        }
+    }
+    Arc::clone(EMBEDDED_OUI.get_or_init(|| Arc::new(parse_oui_json(EMBEDDED_OUI_JSON))))
+}
+
 pub struct FingerprintEngine {
-    oui_db: HashMap<String, String>,
+    oui_db: Arc<HashMap<String, String>>,
     dns_resolver: Arc<dyn Fn(IpAddr) -> Option<String> + Send + Sync>,
     dns_semaphore: Arc<tokio::sync::Semaphore>,
 }
@@ -21,23 +54,9 @@ impl Default for FingerprintEngine {
 
 impl FingerprintEngine {
     pub fn new() -> Self {
-        let mut oui_db = HashMap::new();
-        if let Ok(data) = fs::read_to_string("data/oui.json")
-            && let Ok(json) = serde_json::from_str::<Value>(&data)
-            && let Some(obj) = json.as_object()
-        {
-            for (k, v) in obj {
-                if let Some(vendor) = v.as_str() {
-                    let prefix = k.to_lowercase().replace("-", ":");
-                    if prefix.len() >= 8 {
-                        oui_db.insert(prefix[0..8].to_string(), vendor.to_string());
-                    }
-                }
-            }
-        }
         let resolver = Arc::new(|ip| dns_lookup::lookup_addr(&ip).ok());
         Self {
-            oui_db,
+            oui_db: default_oui_db(),
             dns_resolver: resolver,
             dns_semaphore: Arc::new(tokio::sync::Semaphore::new(10)), // Bounded concurrency limit
         }
@@ -52,7 +71,7 @@ impl FingerprintEngine {
     }
 
     pub fn with_oui_db(mut self, db: HashMap<String, String>) -> Self {
-        self.oui_db = db;
+        self.oui_db = Arc::new(db);
         self
     }
 
@@ -355,5 +374,12 @@ mod tests {
         // Max threads observed should NEVER exceed 10 because the concurrency permit
         // is held inside the blocking closure.
         assert_eq!(max_threads_observed.load(Ordering::SeqCst), 10);
+    }
+
+    #[test]
+    fn test_18_embedded_oui_dataset_resolves_vendors() {
+        let engine = FingerprintEngine::new();
+        assert!(engine.lookup_vendor("00:50:56:11:22:33").is_some());
+        assert!(engine.lookup_vendor("90:0f:0c:1c:d0:7b").is_some());
     }
 }

@@ -9,6 +9,13 @@ pub enum DeviceStatus {
     Unknown,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ServiceInfo {
+    pub protocol: String,
+    pub port: u16,
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub id: String,
@@ -17,6 +24,7 @@ pub struct Device {
     pub interface: Option<String>,
     pub vendor: Option<String>,
     pub hostnames: BTreeSet<String>,
+    pub services: BTreeSet<ServiceInfo>,
     pub status: DeviceStatus,
     pub first_seen: SystemTime,
     pub last_seen: SystemTime,
@@ -31,6 +39,7 @@ impl Device {
             interface,
             vendor: None,
             hostnames: BTreeSet::new(),
+            services: BTreeSet::new(),
             status: DeviceStatus::Unknown,
             first_seen: timestamp,
             last_seen: timestamp,
@@ -43,6 +52,14 @@ impl Device {
 
     pub fn add_mac(&mut self, mac: String) {
         self.mac_addresses.insert(mac);
+    }
+
+    pub fn add_service(&mut self, protocol: impl Into<String>, port: u16, name: Option<String>) {
+        self.services.insert(ServiceInfo {
+            protocol: protocol.into().to_ascii_lowercase(),
+            port,
+            name,
+        });
     }
 
     pub fn update_timestamps(&mut self, timestamp: SystemTime) {
@@ -63,6 +80,9 @@ impl Device {
         }
         for hostname in other.hostnames {
             self.hostnames.insert(hostname);
+        }
+        for service in other.services {
+            self.services.insert(service);
         }
         if self.vendor.is_none() {
             self.vendor = other.vendor;

@@ -7,30 +7,30 @@ function getKindStyle(kind: string) {
   switch (kind) {
     case 'local_interface':
       return {
-        border: 'border-sky-500/40 bg-sky-950/35',
-        badge: 'border-sky-500/30 bg-sky-500/15 text-sky-300',
-        iconWrap: 'bg-sky-500/15 text-sky-300',
+        border: 'border-sky-300 bg-sky-50/85 shadow-xs',
+        badge: 'border-sky-200 bg-white text-sky-800',
+        iconWrap: 'bg-sky-100 text-sky-700',
         Icon: Laptop,
       };
     case 'gateway':
       return {
-        border: 'border-emerald-500/40 bg-emerald-950/30',
-        badge: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
-        iconWrap: 'bg-emerald-500/15 text-emerald-300',
+        border: 'border-emerald-300 bg-emerald-50/85 shadow-xs',
+        badge: 'border-emerald-200 bg-white text-emerald-800',
+        iconWrap: 'bg-emerald-100 text-emerald-700',
         Icon: Router,
       };
     case 'device':
       return {
-        border: 'border-zinc-700/80 bg-zinc-900/90',
-        badge: 'border-zinc-700 bg-zinc-800/90 text-zinc-300',
-        iconWrap: 'bg-zinc-800 text-zinc-300',
+        border: 'border-stone-300 bg-white shadow-xs',
+        badge: 'border-stone-200 bg-stone-100 text-stone-700',
+        iconWrap: 'bg-stone-100 text-stone-700',
         Icon: Monitor,
       };
     default:
       return {
-        border: 'border-zinc-700/80 bg-zinc-900/90',
-        badge: 'border-zinc-700 bg-zinc-800 text-zinc-300',
-        iconWrap: 'bg-zinc-800 text-zinc-400',
+        border: 'border-stone-300 bg-white shadow-xs',
+        badge: 'border-stone-200 bg-stone-100 text-stone-700',
+        iconWrap: 'bg-stone-100 text-stone-500',
         Icon: HelpCircle,
       };
   }
@@ -43,12 +43,12 @@ function getStatusDotClass(status: string | null): string | null {
   switch (status.toLowerCase()) {
     case 'online':
     case 'up':
-      return 'bg-emerald-400';
+      return 'bg-emerald-600';
     case 'offline':
     case 'down':
-      return 'bg-rose-400';
+      return 'bg-rose-600';
     default:
-      return 'bg-zinc-400';
+      return 'bg-stone-400';
   }
 }
 
@@ -59,9 +59,9 @@ function TopologyNodeCardComponent({ data }: NodeProps<TopologyFlowNode>) {
   const kindLabel = formatNodeKindLabel(rawNode.kind);
 
   const ringClass = selected
-    ? 'ring-2 ring-sky-400 border-sky-400 shadow-lg shadow-sky-500/20'
+    ? 'ring-2 ring-sky-600 border-sky-600 bg-white shadow-lg shadow-sky-900/10'
     : isSearchMatch
-      ? 'ring-2 ring-amber-400 border-amber-400 shadow-lg shadow-amber-500/15'
+      ? 'ring-2 ring-amber-500 border-amber-500 bg-amber-50/60 shadow-md shadow-amber-900/10'
       : border;
 
   return (
@@ -78,7 +78,7 @@ function TopologyNodeCardComponent({ data }: NodeProps<TopologyFlowNode>) {
         type="target"
         position={Position.Top}
         isConnectable={false}
-        className="!h-2 !w-2 !border-zinc-700 !bg-zinc-500"
+        className="!h-2 !w-2 !border-stone-400 !bg-white"
       />
 
       <div className="flex items-start justify-between gap-2">
@@ -87,10 +87,10 @@ function TopologyNodeCardComponent({ data }: NodeProps<TopologyFlowNode>) {
             <Icon className="h-4 w-4" aria-hidden="true" />
           </span>
           <div className="min-w-0">
-            <div className="truncate text-xs font-semibold text-zinc-100" title={title}>
+            <div className="truncate text-xs font-semibold text-stone-900" title={title}>
               {title}
             </div>
-            <div className="truncate font-mono-tabular text-[11px] text-zinc-400" title={subtitle}>
+            <div className="truncate font-mono-tabular text-[11px] text-stone-500" title={subtitle}>
               {subtitle}
             </div>
           </div>
@@ -110,11 +110,11 @@ function TopologyNodeCardComponent({ data }: NodeProps<TopologyFlowNode>) {
           {kindLabel}
         </span>
         {rawNode.vendor ? (
-          <span className="truncate text-zinc-400" title={rawNode.vendor}>
+          <span className="truncate text-stone-600" title={rawNode.vendor}>
             {rawNode.vendor}
           </span>
         ) : rawNode.interface ? (
-          <span className="truncate font-mono-tabular text-zinc-500">{rawNode.interface}</span>
+          <span className="truncate font-mono-tabular text-stone-500">{rawNode.interface}</span>
         ) : null}
       </div>
 
@@ -122,7 +122,7 @@ function TopologyNodeCardComponent({ data }: NodeProps<TopologyFlowNode>) {
         type="source"
         position={Position.Bottom}
         isConnectable={false}
-        className="!h-2 !w-2 !border-zinc-700 !bg-zinc-500"
+        className="!h-2 !w-2 !border-stone-400 !bg-white"
       />
     </div>
   );

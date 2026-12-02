@@ -43,6 +43,21 @@ pub struct ApiConfig {
     pub scan_timeout: Duration,
     pub default_limit: usize,
     pub max_limit: usize,
+    pub web_dir: Option<PathBuf>,
+}
+
+fn default_web_dir() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("WIFI_NETMAPPER_WEB_DIR") {
+        let path = PathBuf::from(custom);
+        if path.join("index.html").is_file() {
+            return Some(path);
+        }
+    }
+    let workspace_dist = PathBuf::from("web/dist");
+    if workspace_dist.join("index.html").is_file() {
+        return Some(workspace_dist);
+    }
+    None
 }
 
 impl Default for ApiConfig {
@@ -55,6 +70,7 @@ impl Default for ApiConfig {
             scan_timeout: DEFAULT_SCAN_TIMEOUT,
             default_limit: DEFAULT_LIMIT,
             max_limit: MAX_LIMIT,
+            web_dir: default_web_dir(),
         }
     }
 }

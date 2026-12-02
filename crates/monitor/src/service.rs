@@ -64,7 +64,8 @@ impl ScanSource for NetworkScanSource {
             .collect();
 
         let fp = fingerprint::FingerprintEngine::new();
-        let final_devices = fp.fingerprint_devices(remote_devices).await;
+        let fingerprinted = fp.fingerprint_devices(remote_devices).await;
+        let final_devices = discovery::enrich_devices_with_discovery(fingerprinted).await;
 
         let diagnostics = ScanDiagnostics {
             failed_methods: scan_result.failed_methods,

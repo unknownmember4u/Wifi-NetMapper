@@ -84,14 +84,14 @@ function TopologyEdgeViewComponent({
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               pointerEvents: 'none',
             }}
-            className={`nodrag nopan rounded border px-1.5 py-0.5 font-mono-tabular text-[10px] leading-tight transition-opacity ${
+            className={`nodrag nopan rounded border px-1.5 py-0.5 font-mono-tabular text-[10px] leading-tight shadow-xs transition-opacity ${
               isDimmed ? 'opacity-25' : 'opacity-100'
             } ${
               isObserved
                 ? isHighlighted
-                  ? 'border-sky-400/60 bg-zinc-950/95 text-sky-200'
-                  : 'border-zinc-700 bg-zinc-950/90 text-zinc-300'
-                : 'border-amber-500/50 bg-amber-950/90 text-amber-200'
+                  ? 'border-sky-300 bg-white text-sky-900'
+                  : 'border-stone-300 bg-white/95 text-stone-700'
+                : 'border-amber-300 bg-amber-50/95 text-amber-900'
             }`}
           >
             {label} · {confidencePercent}%{!isObserved ? ' · Inferred' : ''}

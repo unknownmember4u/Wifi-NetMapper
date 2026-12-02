@@ -63,8 +63,13 @@ impl DeviceStore {
     // -----------------------------------------------------------------------
 
     fn configure(&self) -> DbResult<()> {
-        // Enable foreign-key enforcement (must be done per connection)
-        self.conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        // Enable foreign keys, WAL journaling, and a 5s busy timeout for concurrent access.
+        self.conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = NORMAL;",
+        )?;
         Ok(())
     }
 
@@ -235,6 +240,26 @@ impl DeviceStore {
                     ip.to_string(),
                     mac_for_row,
                     iface,
+                    row.first_seen_ms,
+                    row.last_seen_ms,
+                ],
+            )?;
+        }
+
+        // Upsert discovered services while preserving earliest first_seen and advancing last_seen
+        for svc in &device.services {
+            tx.execute(
+                r#"INSERT INTO services (device_id, protocol, port, name, first_seen, last_seen)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                   ON CONFLICT(device_id, protocol, port) DO UPDATE SET
+                       name       = COALESCE(?4, name),
+                       first_seen = MIN(first_seen, ?5),
+                       last_seen  = MAX(last_seen,  ?6)"#,
+                params![
+                    row.id,
+                    svc.protocol,
+                    i64::from(svc.port),
+                    svc.name,
                     row.first_seen_ms,
                     row.last_seen_ms,
                 ],
@@ -414,6 +439,11 @@ impl DeviceStore {
                 }
                 if let Some(mac) = addr.mac {
                     dev.add_mac(mac);
+                }
+            }
+            if let Ok(svcs) = self.list_services(&row.id) {
+                for svc in svcs {
+                    dev.add_service(svc.protocol, svc.port, svc.name);
                 }
             }
             devices.push(dev);
@@ -1326,5 +1356,37 @@ mod tests {
             .find(|d| d.id == "mac:aa:bb:cc:00:00:01")
             .unwrap();
         assert_eq!(d1_loaded.status, DeviceStatus::Offline);
+    }
+
+    #[test]
+    fn test_31_upsert_services_and_wal_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("wal_services.db");
+        let mut store = DeviceStore::open(&db_path).unwrap();
+
+        let mode: String = store
+            .conn
+            .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+
+        let mut d = make_device("mac:00:11:22:33:44:55", Ipv4Addr::new(10, 0, 0, 50));
+        d.add_service("tcp", 80, Some("http".to_string()));
+        d.add_service("tcp", 22, Some("ssh".to_string()));
+        store.upsert_device(&d).unwrap();
+
+        let mut d_update = make_device("mac:00:11:22:33:44:55", Ipv4Addr::new(10, 0, 0, 50));
+        d_update.add_service("tcp", 80, None);
+        d_update.add_service("udp", 5353, Some("mdns".to_string()));
+        store.upsert_device(&d_update).unwrap();
+
+        let svcs = store.list_services("mac:00:11:22:33:44:55").unwrap();
+        assert_eq!(svcs.len(), 3);
+        assert_eq!(svcs[0].port, 22);
+        assert_eq!(svcs[0].name.as_deref(), Some("ssh"));
+        assert_eq!(svcs[1].port, 80);
+        assert_eq!(svcs[1].name.as_deref(), Some("http"));
+        assert_eq!(svcs[2].port, 5353);
+        assert_eq!(svcs[2].protocol, "udp");
     }
 }

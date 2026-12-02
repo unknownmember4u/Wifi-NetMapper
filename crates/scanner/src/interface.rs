@@ -40,6 +40,136 @@ pub struct NetworkInterface {
     pub state: InterfaceState,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WirelessInfo {
+    pub ssid: Option<String>,
+    pub bssid: Option<String>,
+    pub frequency_mhz: Option<u32>,
+    pub signal_dbm: Option<i32>,
+    pub link_quality: Option<u32>,
+    pub tx_bitrate: Option<String>,
+}
+
+/// Parse `/proc/net/wireless` to extract link quality and signal level (dBm) for `interface_name`.
+pub fn parse_proc_net_wireless(
+    content: &str,
+    interface_name: &str,
+) -> Option<(Option<u32>, Option<i32>)> {
+    for line in content.lines().skip(2) {
+        let Some((iface_part, metrics_part)) = line.split_once(':') else {
+            continue;
+        };
+        if iface_part.trim() != interface_name {
+            continue;
+        }
+        let cols: Vec<&str> = metrics_part.split_whitespace().collect();
+        // Columns after `:`: status, link, level, noise, ...
+        if cols.len() >= 3 {
+            let link_quality = cols[1]
+                .trim_end_matches('.')
+                .parse::<f32>()
+                .ok()
+                .map(|v| v.round().max(0.0) as u32);
+            let signal_dbm = cols[2]
+                .trim_end_matches('.')
+                .parse::<f32>()
+                .ok()
+                .map(|v| v.round() as i32);
+            return Some((link_quality, signal_dbm));
+        }
+    }
+    None
+}
+
+/// Parse `iw dev <iface> link` output when `iw` is installed on the host.
+pub fn parse_iw_link(output: &str) -> Option<WirelessInfo> {
+    if output.contains("Not connected.") {
+        return None;
+    }
+    let mut info = WirelessInfo {
+        ssid: None,
+        bssid: None,
+        frequency_mhz: None,
+        signal_dbm: None,
+        link_quality: None,
+        tx_bitrate: None,
+    };
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Connected to ") {
+            info.bssid = rest.split_whitespace().next().map(str::to_string);
+        } else if let Some(rest) = trimmed.strip_prefix("SSID:") {
+            let s = rest.trim();
+            if !s.is_empty() {
+                info.ssid = Some(s.to_string());
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("freq:") {
+            info.frequency_mhz = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<f32>().ok())
+                .map(|v| v.round() as u32);
+        } else if let Some(rest) = trimmed.strip_prefix("signal:") {
+            info.signal_dbm = rest
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<i32>().ok());
+        } else if let Some(rest) = trimmed.strip_prefix("tx bitrate:") {
+            let br = rest.trim();
+            if !br.is_empty() {
+                info.tx_bitrate = Some(br.to_string());
+            }
+        }
+    }
+
+    if info.ssid.is_some()
+        || info.bssid.is_some()
+        || info.frequency_mhz.is_some()
+        || info.signal_dbm.is_some()
+        || info.tx_bitrate.is_some()
+    {
+        Some(info)
+    } else {
+        None
+    }
+}
+
+/// Best-effort read of Wi-Fi link telemetry for `interface_name` from `/proc/net/wireless`
+/// (and `iw dev <iface> link` when available). Returns `None` on wired/non-wireless interfaces.
+pub fn get_wireless_info(interface_name: &str) -> Option<WirelessInfo> {
+    let proc_metrics = fs::read_to_string("/proc/net/wireless")
+        .ok()
+        .and_then(|raw| parse_proc_net_wireless(&raw, interface_name));
+
+    let iw_info = std::process::Command::new("iw")
+        .args(["dev", interface_name, "link"])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .and_then(|txt| parse_iw_link(&txt));
+
+    match (proc_metrics, iw_info) {
+        (Some((link_quality, proc_signal)), Some(mut iw)) => {
+            iw.link_quality = link_quality;
+            if iw.signal_dbm.is_none() {
+                iw.signal_dbm = proc_signal;
+            }
+            Some(iw)
+        }
+        (Some((link_quality, signal_dbm)), None) => Some(WirelessInfo {
+            ssid: None,
+            bssid: None,
+            frequency_mhz: None,
+            signal_dbm,
+            link_quality,
+            tx_bitrate: None,
+        }),
+        (None, Some(iw)) => Some(iw),
+        (None, None) => None,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct NetworkContext {
     pub interface: NetworkInterface,
@@ -375,5 +505,37 @@ mod tests {
         remote_mac.add_ip(Ipv4Addr::new(10, 0, 0, 1));
         remote_mac.add_mac("aa:bb:cc:dd:ee:ff".to_string());
         assert!(!ctx.is_local_device(&remote_mac));
+    }
+
+    #[test]
+    fn test_parse_wireless_telemetry() {
+        let proc_sample = "\
+Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE
+ face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22
+wlp2s0: 0000   53.  -57.  -256        0      0      0      0 189174        0
+";
+        assert_eq!(
+            parse_proc_net_wireless(proc_sample, "wlp2s0"),
+            Some((Some(53), Some(-57)))
+        );
+        assert_eq!(parse_proc_net_wireless(proc_sample, "eth0"), None);
+
+        let iw_sample = "\
+Connected to 06:93:f1:67:9e:a1 (on wlp2s0)
+\tSSID: Office-WiFi
+\tfreq: 5180.0
+\tsignal: -56 dBm
+\ttx bitrate: 866.7 MBit/s VHT-MCS 9 80MHz short GI VHT-NSS 2
+";
+        let iw = parse_iw_link(iw_sample).unwrap();
+        assert_eq!(iw.ssid.as_deref(), Some("Office-WiFi"));
+        assert_eq!(iw.bssid.as_deref(), Some("06:93:f1:67:9e:a1"));
+        assert_eq!(iw.frequency_mhz, Some(5180));
+        assert_eq!(iw.signal_dbm, Some(-56));
+        assert_eq!(
+            iw.tx_bitrate.as_deref(),
+            Some("866.7 MBit/s VHT-MCS 9 80MHz short GI VHT-NSS 2")
+        );
+        assert!(parse_iw_link("Not connected.").is_none());
     }
 }
