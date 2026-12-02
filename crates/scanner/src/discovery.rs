@@ -102,7 +102,7 @@ impl DiscoveryOrchestrator {
             match result {
                 Ok(obs) => observations.extend(obs),
                 Err(e) => {
-                    tracing::warn!("Discovery method failed: {}", e);
+                    tracing::debug!("Discovery method failed: {}", e);
                     failed_methods.push(e.to_string());
                 }
             }

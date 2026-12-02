@@ -40,6 +40,7 @@ impl From<&Device> for ScanDeviceSummary {
     fn from(dev: &Device) -> Self {
         let status = match dev.status {
             DeviceStatus::Online => "online",
+            DeviceStatus::Offline => "offline",
             DeviceStatus::Unknown => "unknown",
         }
         .to_string();
@@ -214,7 +215,7 @@ pub fn render_scan_text<W: Write, E: Write>(
         writeln!(out)?;
     }
 
-    if output.degraded {
+    if output.degraded && !quiet {
         emit_scan_degraded_diagnostics(err, &output.failed_methods)?;
     }
 
@@ -291,7 +292,7 @@ pub fn emit_scan_degraded_diagnostics<E: Write>(
         if failure.code == "permission_denied" {
             writeln!(
                 err,
-                "Hint: Raw ARP/ICMP discovery requires CAP_NET_RAW/CAP_NET_ADMIN (or root); continuing with available probes."
+                "Hint: Raw ARP/ICMP discovery requires CAP_NET_RAW or CAP_NET_ADMIN capabilities; continuing with available probes."
             )?;
         }
     }

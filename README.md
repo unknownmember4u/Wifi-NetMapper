@@ -43,7 +43,7 @@ cargo run -p daemon -- --help
 | `--db <PATH>` | Override SQLite database path | `$XDG_DATA_HOME/wifi-netmapper/devices.db` (or `~/.local/share/wifi-netmapper/devices.db`) |
 | `--output <text\|json>` | Select human-readable text or machine-readable JSON output | `text` |
 | `-q`, `--quiet` | Suppress informational banners and status notices | `false` |
-| `-v`, `--verbose` | Enable `INFO`-level diagnostic logging on `stderr` | `false` |
+| `-v`, `--verbose` | Enable verbose (`DEBUG`/`INFO`) diagnostic logging on `stderr` | `false` |
 | `-h`, `--help` | Print command help | — |
 | `-V`, `--version` | Print binary version | — |
 
@@ -76,11 +76,12 @@ wifi-map --db ./netmap.db --output json scan
 ```
 
 ### `wifi-map devices`
-List persisted devices from SQLite without triggering a network scan. Supports pagination, status filtering (`online` or `unknown`), and case-insensitive search across device ID, vendor, hostnames, IPs, and MACs.
+List persisted devices from SQLite without triggering a network scan. Supports pagination, status filtering (`online`, `offline`, or `unknown`), and case-insensitive search across device ID, vendor, hostnames, IPs, and MACs.
 
 ```bash
 wifi-map devices
 wifi-map devices --status online --limit 20 --offset 0
+wifi-map devices --status offline
 wifi-map devices --search "synology" --output json
 ```
 

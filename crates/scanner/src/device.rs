@@ -5,6 +5,7 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceStatus {
     Online,
+    Offline,
     Unknown,
 }
 

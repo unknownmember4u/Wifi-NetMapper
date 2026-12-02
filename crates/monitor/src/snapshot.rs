@@ -1,6 +1,6 @@
 use crate::config::MonitorConfig;
 use crate::events::{DeviceAttributeChange, MonitoringEvent, MonitoringEventType};
-use scanner::device::Device;
+use scanner::device::{Device, DeviceStatus};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
@@ -47,7 +47,7 @@ impl TrackedDeviceState {
             vendor: device.vendor.clone(),
             interface: device.interface.clone(),
             missed_scans: 0,
-            is_offline: false,
+            is_offline: device.status == DeviceStatus::Offline,
             first_seen_ms,
             last_seen_ms,
         }

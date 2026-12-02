@@ -127,6 +127,23 @@ impl DeviceStore {
             .collect()
     }
 
+    /// Update the persisted status column (`online`, `offline`, or `unknown`) for a device.
+    pub fn update_device_status(&mut self, device_id: &str, status: DeviceStatus) -> DbResult<()> {
+        let status_str = match status {
+            DeviceStatus::Online => "online",
+            DeviceStatus::Offline => "offline",
+            DeviceStatus::Unknown => "unknown",
+        };
+        let affected = self.conn.execute(
+            "UPDATE devices SET status = ?1 WHERE id = ?2",
+            params![status_str, device_id],
+        )?;
+        if affected == 0 {
+            return Err(DbError::NotFound(device_id.to_string()));
+        }
+        Ok(())
+    }
+
     /// Upsert a device from a fingerprinting/scan pass.
     ///
     /// Semantics:
@@ -385,6 +402,7 @@ impl DeviceStore {
             dev.vendor = row.vendor.clone();
             dev.status = match row.status.as_str() {
                 "online" => DeviceStatus::Online,
+                "offline" => DeviceStatus::Offline,
                 _ => DeviceStatus::Unknown,
             };
             if let Ok(hostnames) = row.hostnames() {
@@ -1286,5 +1304,27 @@ mod tests {
         assert_eq!(paged_total, 2);
         assert_eq!(paged.len(), 1);
         assert_eq!(paged[0].id, "mac:aa:bb:cc:00:00:01");
+
+        // Mark d1 offline and verify persisted status filtering + load_all_devices
+        store
+            .update_device_status("mac:aa:bb:cc:00:00:01", DeviceStatus::Offline)
+            .unwrap();
+        let (offline, offline_total) = store.query_devices(Some("offline"), None, 10, 0).unwrap();
+        assert_eq!(offline_total, 1);
+        assert_eq!(offline[0].id, "mac:aa:bb:cc:00:00:01");
+        assert_eq!(offline[0].status, "offline");
+
+        let (offline_search, offline_search_total) = store
+            .query_devices(Some("offline"), Some("synology"), 10, 0)
+            .unwrap();
+        assert_eq!(offline_search_total, 1);
+        assert_eq!(offline_search[0].id, "mac:aa:bb:cc:00:00:01");
+
+        let reloaded = store.load_all_devices().unwrap();
+        let d1_loaded = reloaded
+            .iter()
+            .find(|d| d.id == "mac:aa:bb:cc:00:00:01")
+            .unwrap();
+        assert_eq!(d1_loaded.status, DeviceStatus::Offline);
     }
 }

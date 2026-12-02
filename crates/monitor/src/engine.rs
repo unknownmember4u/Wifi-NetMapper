@@ -1,8 +1,8 @@
 use crate::config::MonitorConfig;
-use crate::events::MonitoringEvent;
+use crate::events::{MonitoringEvent, MonitoringEventType};
 use crate::snapshot::{DeviceSnapshot, ScanDiagnostics, TrackedDeviceState};
 use database::{DbResult, DeviceStore};
-use scanner::device::Device;
+use scanner::device::{Device, DeviceStatus};
 
 /// Central event engine that processes snapshots and manages monitoring state.
 pub struct MonitorEngine {
@@ -51,6 +51,9 @@ impl MonitorEngine {
 
         let events = self.process_scan(observed_devices, diagnostics, timestamp_ms);
         for event in &events {
+            if event.event_type == MonitoringEventType::DeviceOffline {
+                let _ = store.update_device_status(&event.device_id, DeviceStatus::Offline);
+            }
             store.insert_event(
                 Some(&event.device_id),
                 event.event_type.as_str(),

@@ -401,4 +401,54 @@ mod tests {
         assert_eq!(persisted3[0].event_type, "device_changed");
         assert_eq!(persisted3[1].event_type, "device_first_observed");
     }
+
+    // 10. Offline transition updates persisted device status to 'offline', and reobservation restores 'online'
+    #[test]
+    fn test_10_offline_transition_updates_persisted_device_status() {
+        let mut store = DeviceStore::open_in_memory().unwrap();
+        let config = MonitorConfig::new(Duration::from_secs(5), 2);
+        let mut engine = MonitorEngine::new(config);
+
+        let mut dev = make_test_device(
+            "mac:aa:bb:cc:dd:ee:42",
+            Some(Ipv4Addr::new(10, 0, 0, 42)),
+            Some("aa:bb:cc:dd:ee:42"),
+        );
+        dev.status = scanner::device::DeviceStatus::Online;
+        let diag = ScanDiagnostics::default();
+
+        // Observed -> status 'online'
+        engine
+            .process_and_persist(std::slice::from_ref(&dev), &diag, &mut store, 1_000_000)
+            .unwrap();
+        assert_eq!(store.get_device(&dev.id).unwrap().status, "online");
+
+        // Miss 1 -> still 'online'
+        engine
+            .process_and_persist(&[], &diag, &mut store, 1_005_000)
+            .unwrap();
+        assert_eq!(store.get_device(&dev.id).unwrap().status, "online");
+
+        // Miss 2 -> hits threshold, emits DeviceOffline, updates SQLite status to 'offline'
+        let off_events = engine
+            .process_and_persist(&[], &diag, &mut store, 1_010_000)
+            .unwrap();
+        assert_eq!(off_events.len(), 1);
+        assert_eq!(off_events[0].event_type, MonitoringEventType::DeviceOffline);
+        assert_eq!(store.get_device(&dev.id).unwrap().status, "offline");
+
+        // Reobserved -> updates SQLite status back to 'online'
+        let re_events = engine
+            .process_and_persist(&[dev], &diag, &mut store, 1_015_000)
+            .unwrap();
+        assert_eq!(re_events.len(), 1);
+        assert_eq!(
+            re_events[0].event_type,
+            MonitoringEventType::DeviceReobserved
+        );
+        assert_eq!(
+            store.get_device("mac:aa:bb:cc:dd:ee:42").unwrap().status,
+            "online"
+        );
+    }
 }

@@ -14,6 +14,7 @@ pub enum OutputFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum DeviceStatusFilter {
     Online,
+    Offline,
     Unknown,
 }
 
@@ -21,6 +22,7 @@ impl DeviceStatusFilter {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Online => "online",
+            Self::Offline => "offline",
             Self::Unknown => "unknown",
         }
     }

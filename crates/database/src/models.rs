@@ -80,6 +80,7 @@ impl DeviceRow {
         let hostnames_json = serde_json::to_string(&hostnames)?;
         let status = match device.status {
             DeviceStatus::Online => "online",
+            DeviceStatus::Offline => "offline",
             DeviceStatus::Unknown => "unknown",
         }
         .to_string();

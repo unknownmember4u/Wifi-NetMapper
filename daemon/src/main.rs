@@ -38,9 +38,11 @@ async fn main() -> ExitCode {
     let log_level = if cli.quiet {
         Level::ERROR
     } else if cli.verbose {
+        Level::DEBUG
+    } else if matches!(cli.command, Commands::Serve { .. }) {
         Level::INFO
     } else {
-        Level::WARN
+        Level::ERROR
     };
 
     let subscriber = FmtSubscriber::builder()
@@ -101,7 +103,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
             let scan_output = execute_scan(&ctx, &scan_source, &db_path).await?;
 
             if cli.output == OutputFormat::Json {
-                if scan_output.degraded {
+                if scan_output.degraded && !cli.quiet {
                     present::emit_scan_degraded_diagnostics(
                         &mut stderr,
                         &scan_output.failed_methods,
@@ -130,7 +132,7 @@ async fn run(cli: Cli) -> Result<(), CliError> {
                 .await
                 .map_err(|e| CliError::Runtime(format!("Discovery scan failed: {e}")))?;
 
-            if diagnostics.is_degraded() {
+            if diagnostics.is_degraded() && !cli.quiet {
                 let failures: Vec<_> = diagnostics
                     .failed_methods
                     .iter()
@@ -839,7 +841,7 @@ mod tests {
         assert_eq!(parsed["devices"].as_array().unwrap().len(), 0);
         assert_eq!(parsed["pagination"]["total"], 0);
 
-        // Seed devices
+        // Seed online, offline, and unknown devices
         {
             let mut store = DeviceStore::open(&db_path).unwrap();
             let ts = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
@@ -863,17 +865,47 @@ mod tests {
             d2.add_mac("aa:bb:cc:00:00:02".to_string());
             d2.status = DeviceStatus::Unknown;
 
+            let mut d3 = Device::new(
+                "mac:aa:bb:cc:00:00:03".to_string(),
+                Some("wlan0".into()),
+                ts,
+            );
+            d3.add_ip(Ipv4Addr::new(10, 0, 0, 30));
+            d3.add_mac("aa:bb:cc:00:00:03".to_string());
+            d3.vendor = Some("Raspberry Pi".to_string());
+            d3.status = DeviceStatus::Offline;
+
             store.upsert_device_record(&d1).unwrap();
             store.upsert_device_record(&d2).unwrap();
+            store.upsert_device_record(&d3).unwrap();
         }
+
+        // CLI parses --status offline, online, and unknown
+        assert!(Cli::try_parse_from(["wifi-map", "devices", "--status", "offline"]).is_ok());
+        assert!(Cli::try_parse_from(["wifi-map", "devices", "--status", "online"]).is_ok());
+        assert!(Cli::try_parse_from(["wifi-map", "devices", "--status", "unknown"]).is_ok());
 
         let online = query_persisted_devices(&db_path, Some("online"), None, 50, 0).unwrap();
         assert_eq!(online.pagination.total, 1);
         assert_eq!(online.devices[0].id, "mac:aa:bb:cc:00:00:01");
 
+        let offline = query_persisted_devices(&db_path, Some("offline"), None, 50, 0).unwrap();
+        assert_eq!(offline.pagination.total, 1);
+        assert_eq!(offline.devices[0].id, "mac:aa:bb:cc:00:00:03");
+        assert_eq!(offline.devices[0].status, "offline");
+
+        let unknown = query_persisted_devices(&db_path, Some("unknown"), None, 50, 0).unwrap();
+        assert_eq!(unknown.pagination.total, 1);
+        assert_eq!(unknown.devices[0].id, "mac:aa:bb:cc:00:00:02");
+
         let searched = query_persisted_devices(&db_path, None, Some("nas.local"), 50, 0).unwrap();
         assert_eq!(searched.pagination.total, 1);
         assert_eq!(searched.devices[0].vendor.as_deref(), Some("Synology"));
+
+        let offline_searched =
+            query_persisted_devices(&db_path, Some("offline"), Some("raspberry"), 10, 0).unwrap();
+        assert_eq!(offline_searched.pagination.total, 1);
+        assert_eq!(offline_searched.devices[0].id, "mac:aa:bb:cc:00:00:03");
 
         let mut json_buf = Vec::new();
         render_devices(&mut json_buf, OutputFormat::Json, false, &searched).unwrap();
@@ -989,6 +1021,14 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_slice(&json_stdout).unwrap();
         assert_eq!(parsed["devices_discovered"], 2);
         assert_eq!(parsed["failed_methods"][0]["code"], "permission_denied");
+
+        // Verify degraded diagnostics on stderr explain missing capability without raw internal strings
+        let mut diag_stderr = Vec::new();
+        present::emit_scan_degraded_diagnostics(&mut diag_stderr, &output.failed_methods).unwrap();
+        let diag_text = String::from_utf8(diag_stderr).unwrap();
+        assert!(diag_text.contains("WARN [permission_denied]"));
+        assert!(diag_text.contains("CAP_NET_RAW or CAP_NET_ADMIN"));
+        assert!(!diag_text.contains("are you root"));
 
         // Verify SQLite excluded local interface while keeping remote IP-only and MAC identities
         let store = DeviceStore::open(&db_path).unwrap();
