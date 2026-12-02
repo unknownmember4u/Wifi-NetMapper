@@ -5,3 +5,6 @@ Cargo.lock
 .gemini
 data/*.sqlite
 scratch.rs
+web/node_modules
+web/dist
+web/*.tsbuildinfo

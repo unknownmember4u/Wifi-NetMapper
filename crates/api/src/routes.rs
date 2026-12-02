@@ -7,8 +7,15 @@ use crate::models::{
 use crate::state::AppState;
 use crate::websocket::ws_events_handler;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, Query, Request, State};
+use axum::http::header::{
+    ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
+    ORIGIN, VARY,
+};
 use axum::http::request::Parts;
+use axum::http::{HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use database::DeviceStore;
@@ -41,9 +48,11 @@ where
 }
 
 #[derive(Debug, Deserialize)]
-pub struct PaginationParams {
+pub struct DevicesParams {
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    pub status: Option<String>,
+    pub search: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -90,7 +99,67 @@ pub fn build_router(state: AppState) -> Router {
             post(trigger_scan).layer(DefaultBodyLimit::max(MAX_SCAN_BODY_BYTES)),
         )
         .route("/api/v1/ws/events", get(ws_events_handler))
+        .layer(middleware::from_fn(loopback_cors))
         .with_state(state)
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let Some(rest) = origin.strip_prefix("http://") else {
+        return false;
+    };
+    if rest.contains('/') {
+        return false;
+    }
+    let valid_host_and_optional_port = |host: &str| -> bool {
+        if rest == host {
+            return true;
+        }
+        let Some(port_str) = rest.strip_prefix(host).and_then(|s| s.strip_prefix(':')) else {
+            return false;
+        };
+        !port_str.is_empty() && port_str.bytes().all(|b| b.is_ascii_digit())
+    };
+    valid_host_and_optional_port("localhost")
+        || valid_host_and_optional_port("127.0.0.1")
+        || valid_host_and_optional_port("[::1]")
+}
+
+async fn loopback_cors(req: Request, next: Next) -> Response {
+    let origin = req
+        .headers()
+        .get(ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| is_loopback_origin(v))
+        .and_then(|v| HeaderValue::from_str(v).ok());
+
+    if req.method() == Method::OPTIONS
+        && let Some(origin_val) = origin
+    {
+        return (
+            StatusCode::NO_CONTENT,
+            [
+                (ACCESS_CONTROL_ALLOW_ORIGIN, origin_val),
+                (
+                    ACCESS_CONTROL_ALLOW_METHODS,
+                    HeaderValue::from_static("GET, POST, OPTIONS"),
+                ),
+                (
+                    ACCESS_CONTROL_ALLOW_HEADERS,
+                    HeaderValue::from_static("Content-Type"),
+                ),
+                (VARY, HeaderValue::from_static("Origin")),
+            ],
+        )
+            .into_response();
+    }
+
+    let mut response = next.run(req).await;
+    if let Some(origin_val) = origin {
+        let headers = response.headers_mut();
+        headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, origin_val);
+        headers.insert(VARY, HeaderValue::from_static("Origin"));
+    }
+    response
 }
 
 fn validate_device_id(id: &str) -> Result<(), ApiError> {
@@ -177,7 +246,7 @@ async fn get_network(State(state): State<AppState>) -> Result<Json<NetworkRespon
 
 async fn list_devices(
     State(state): State<AppState>,
-    ValidatedQuery(params): ValidatedQuery<PaginationParams>,
+    ValidatedQuery(params): ValidatedQuery<DevicesParams>,
 ) -> Result<Json<DevicesListResponse>, ApiError> {
     let (limit, offset) = validate_pagination(
         params.limit,
@@ -186,10 +255,49 @@ async fn list_devices(
         state.config.max_limit,
     )?;
 
+    let status_filter = match params
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => {
+            let norm = s.to_ascii_lowercase();
+            if !matches!(norm.as_str(), "online" | "offline" | "unknown") {
+                return Err(ApiError::BadRequest(
+                    "status must be one of: online, offline, unknown".to_string(),
+                ));
+            }
+            Some(norm)
+        }
+        None => None,
+    };
+
+    let search_filter = match params
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(s) => {
+            if s.len() > MAX_DEVICE_ID_LEN {
+                return Err(ApiError::BadRequest(format!(
+                    "search must be at most {MAX_DEVICE_ID_LEN} characters"
+                )));
+            }
+            Some(s.to_string())
+        }
+        None => None,
+    };
+
     let (devices, total) = run_db(state.config.db_path.clone(), move |store| {
-        let total = store.count_devices().map_err(ApiError::from_db)?;
-        let rows = store
-            .list_devices_paginated(limit, offset)
+        let (rows, total) = store
+            .query_devices(
+                status_filter.as_deref(),
+                search_filter.as_deref(),
+                limit,
+                offset,
+            )
             .map_err(ApiError::from_db)?;
         let mut items = Vec::with_capacity(rows.len());
         for row in rows {

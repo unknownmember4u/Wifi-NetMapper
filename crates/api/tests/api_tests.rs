@@ -1109,3 +1109,90 @@ async fn test_post_scan_sanitizes_failed_methods() {
     assert!(!raw_text.contains("/var/run/netns/secret"));
     assert!(!raw_text.contains("errno 13"));
 }
+
+#[tokio::test]
+async fn test_devices_status_search_filtering_and_loopback_cors() {
+    let (_dir, db_path) = setup_temp_db();
+    {
+        let mut store = DeviceStore::open(&db_path).unwrap();
+        let mut online_dev = make_device(
+            "mac:00:11:22:33:44:01",
+            Ipv4Addr::new(10, 0, 0, 11),
+            Some("00:11:22:33:44:01"),
+            1_700_000_001,
+        );
+        online_dev.vendor = Some("Synology".to_string());
+
+        let mut offline_dev = make_device(
+            "mac:00:11:22:33:44:02",
+            Ipv4Addr::new(10, 0, 0, 12),
+            Some("00:11:22:33:44:02"),
+            1_700_000_002,
+        );
+        offline_dev.status = scanner::device::DeviceStatus::Offline;
+        offline_dev.vendor = Some("Raspberry Pi".to_string());
+
+        store.upsert_device_record(&online_dev).unwrap();
+        store.upsert_device_record(&offline_dev).unwrap();
+    }
+
+    let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+    let app = build_router(AppState::new(
+        ApiConfig {
+            db_path,
+            ..ApiConfig::default()
+        },
+        shutdown_rx,
+    ));
+
+    // Status filter + search
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/devices?status=offline&search=raspberry")
+                .header("Origin", "http://localhost:5173")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("http://localhost:5173")
+    );
+    let body = json_body(resp).await;
+    assert_eq!(body["pagination"]["total"], 1);
+    assert_eq!(body["devices"][0]["id"], "mac:00:11:22:33:44:02");
+    assert_eq!(body["devices"][0]["status"], "offline");
+
+    // Invalid status filter -> 400
+    let bad = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/devices?status=bogus")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    // Non-loopback origin receives no CORS header
+    let ext = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/health")
+                .header("Origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ext.status(), StatusCode::OK);
+    assert!(ext.headers().get("access-control-allow-origin").is_none());
+}
