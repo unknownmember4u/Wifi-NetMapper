@@ -53,7 +53,7 @@ export function NetworkPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-zinc-400">
           Active routing and interface configuration reported by the daemon.
         </p>
@@ -116,7 +116,10 @@ export function NetworkPage() {
               ) : (
                 <ul className="space-y-1 font-mono-tabular text-zinc-200">
                   {data.interface.ipv6.map((ip) => (
-                    <li key={ip} className="rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5">
+                    <li
+                      key={ip}
+                      className="break-all rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5"
+                    >
                       {ip}
                     </li>
                   ))}

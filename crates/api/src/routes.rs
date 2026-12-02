@@ -103,6 +103,8 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+const ALLOWED_LOOPBACK_PORTS: &[&str] = &["5173", "4173", "8080"];
+
 fn is_loopback_origin(origin: &str) -> bool {
     let Some(rest) = origin.strip_prefix("http://") else {
         return false;
@@ -110,18 +112,15 @@ fn is_loopback_origin(origin: &str) -> bool {
     if rest.contains('/') {
         return false;
     }
-    let valid_host_and_optional_port = |host: &str| -> bool {
-        if rest == host {
-            return true;
-        }
+    let valid_host_and_port = |host: &str| -> bool {
         let Some(port_str) = rest.strip_prefix(host).and_then(|s| s.strip_prefix(':')) else {
             return false;
         };
-        !port_str.is_empty() && port_str.bytes().all(|b| b.is_ascii_digit())
+        ALLOWED_LOOPBACK_PORTS.contains(&port_str)
     };
-    valid_host_and_optional_port("localhost")
-        || valid_host_and_optional_port("127.0.0.1")
-        || valid_host_and_optional_port("[::1]")
+    valid_host_and_port("localhost")
+        || valid_host_and_port("127.0.0.1")
+        || valid_host_and_port("[::1]")
 }
 
 async fn loopback_cors(req: Request, next: Next) -> Response {

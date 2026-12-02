@@ -1123,6 +1123,14 @@ async fn test_devices_status_search_filtering_and_loopback_cors() {
         );
         online_dev.vendor = Some("Synology".to_string());
 
+        let mut online_dev_2 = make_device(
+            "mac:00:11:22:33:44:03",
+            Ipv4Addr::new(10, 0, 0, 13),
+            Some("00:11:22:33:44:03"),
+            1_700_000_003,
+        );
+        online_dev_2.vendor = Some("Ubiquiti".to_string());
+
         let mut offline_dev = make_device(
             "mac:00:11:22:33:44:02",
             Ipv4Addr::new(10, 0, 0, 12),
@@ -1132,8 +1140,18 @@ async fn test_devices_status_search_filtering_and_loopback_cors() {
         offline_dev.status = scanner::device::DeviceStatus::Offline;
         offline_dev.vendor = Some("Raspberry Pi".to_string());
 
+        let mut unknown_dev = make_device(
+            "ip:10.0.0.44",
+            Ipv4Addr::new(10, 0, 0, 44),
+            None,
+            1_700_000_004,
+        );
+        unknown_dev.status = scanner::device::DeviceStatus::Unknown;
+
         store.upsert_device_record(&online_dev).unwrap();
+        store.upsert_device_record(&online_dev_2).unwrap();
         store.upsert_device_record(&offline_dev).unwrap();
+        store.upsert_device_record(&unknown_dev).unwrap();
     }
 
     let (_shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -1145,7 +1163,25 @@ async fn test_devices_status_search_filtering_and_loopback_cors() {
         shutdown_rx,
     ));
 
-    // Status filter + search
+    // Mixed device statuses + limit=1 pagination returns accurate totals across all pages
+    for (query, expected_total) in [
+        ("/api/devices?limit=1&offset=0", 4),
+        ("/api/devices?limit=1&offset=0&status=online", 2),
+        ("/api/devices?limit=1&offset=0&status=offline", 1),
+        ("/api/devices?limit=1&offset=0&status=unknown", 1),
+    ] {
+        let r = app
+            .clone()
+            .oneshot(Request::builder().uri(query).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let b = json_body(r).await;
+        assert_eq!(b["devices"].as_array().unwrap().len(), 1);
+        assert_eq!(b["pagination"]["total"], expected_total);
+    }
+
+    // Status filter + search + allowed Vite loopback origin
     let resp = app
         .clone()
         .oneshot(
@@ -1169,6 +1205,37 @@ async fn test_devices_status_search_filtering_and_loopback_cors() {
     assert_eq!(body["devices"][0]["id"], "mac:00:11:22:33:44:02");
     assert_eq!(body["devices"][0]["status"], "offline");
 
+    // OPTIONS preflight for allowed Vite dev/preview origins
+    for allowed_origin in ["http://127.0.0.1:5173", "http://127.0.0.1:4173"] {
+        let preflight = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("OPTIONS")
+                    .uri("/api/scan")
+                    .header("Origin", allowed_origin)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(preflight.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            preflight
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(allowed_origin)
+        );
+        assert_eq!(
+            preflight
+                .headers()
+                .get("access-control-allow-methods")
+                .and_then(|v| v.to_str().ok()),
+            Some("GET, POST, OPTIONS")
+        );
+    }
+
     // Invalid status filter -> 400
     let bad = app
         .clone()
@@ -1182,17 +1249,28 @@ async fn test_devices_status_search_filtering_and_loopback_cors() {
         .unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 
-    // Non-loopback origin receives no CORS header
-    let ext = app
-        .oneshot(
-            Request::builder()
-                .uri("/api/health")
-                .header("Origin", "https://evil.example")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(ext.status(), StatusCode::OK);
-    assert!(ext.headers().get("access-control-allow-origin").is_none());
+    // Arbitrary loopback ports and untrusted origins receive no CORS headers
+    for rejected_origin in [
+        "http://127.0.0.1:9999",
+        "http://localhost:3000",
+        "http://localhost.evil.com:5173",
+        "https://evil.example",
+    ] {
+        let ext = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .header("Origin", rejected_origin)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ext.status(), StatusCode::OK);
+        assert!(
+            ext.headers().get("access-control-allow-origin").is_none(),
+            "Expected no CORS header for origin {rejected_origin}"
+        );
+    }
 }

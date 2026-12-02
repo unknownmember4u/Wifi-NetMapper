@@ -67,13 +67,15 @@ export function TopologyPage() {
                   key={node.id}
                   className="rounded border border-zinc-800 bg-zinc-950/80 px-3 py-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono-tabular font-medium text-zinc-100">{node.id}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="break-all font-mono-tabular font-medium text-zinc-100">
+                      {node.id}
+                    </span>
                     <span className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 uppercase">
                       {node.kind}
                     </span>
                   </div>
-                  <div className="mt-1.5 font-mono-tabular text-zinc-400">
+                  <div className="mt-1.5 break-all font-mono-tabular text-zinc-400">
                     IPs: {node.ip_addresses.length > 0 ? node.ip_addresses.join(', ') : '—'}
                     {node.mac_addresses.length > 0 && ` · MACs: ${node.mac_addresses.join(', ')}`}
                   </div>
@@ -98,8 +100,8 @@ export function TopologyPage() {
                     key={edge.id}
                     className="rounded border border-zinc-800 bg-zinc-950/80 px-3 py-2.5"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono-tabular text-zinc-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="break-all font-mono-tabular text-zinc-200">
                         {edge.source} → {edge.target}
                       </span>
                       <span className="font-mono-tabular text-emerald-400">

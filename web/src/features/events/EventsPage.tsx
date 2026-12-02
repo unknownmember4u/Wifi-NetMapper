@@ -150,7 +150,7 @@ export function EventsPage() {
                 </table>
               </div>
 
-              <div className="mt-4 flex items-center justify-between border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
                 <span>
                   Returned {eventsQuery.data?.returned ?? 0} event(s) (page {page + 1})
                 </span>

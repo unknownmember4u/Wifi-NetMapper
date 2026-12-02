@@ -77,7 +77,7 @@ export function DevicesPage() {
           ))}
         </div>
 
-        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
+        <form onSubmit={handleSearchSubmit} className="flex flex-wrap items-center gap-2">
           <div className="relative flex-1 sm:w-64">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
             <input

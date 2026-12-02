@@ -86,6 +86,12 @@ export function DashboardPage() {
       ? networkQuery.error.message
       : 'Active network context unavailable.';
 
+  const deviceStatsError =
+    totalDevicesQuery.error ??
+    onlineDevicesQuery.error ??
+    offlineDevicesQuery.error ??
+    unknownDevicesQuery.error;
+
   return (
     <div className="space-y-6">
       {/* Top action/status bar */}
@@ -110,6 +116,18 @@ export function DashboardPage() {
           Refresh
         </button>
       </div>
+
+      {deviceStatsError && (
+        <ErrorState
+          title="Unable to load device counts"
+          message={
+            deviceStatsError instanceof Error
+              ? deviceStatsError.message
+              : 'Failed to query persisted device totals.'
+          }
+          onRetry={handleRefreshAll}
+        />
+      )}
 
       {/* Summary Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
