@@ -25,6 +25,22 @@ if (typeof window !== 'undefined' && typeof window.localStorage?.getItem !== 'fu
   });
 }
 
+if (typeof window !== 'undefined' && typeof window.ResizeObserver === 'undefined') {
+  class MockResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.defineProperty(window, 'ResizeObserver', {
+    configurable: true,
+    value: MockResizeObserver,
+  });
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    value: MockResizeObserver,
+  });
+}
+
 afterEach(() => {
   cleanup();
 });

@@ -1,14 +1,56 @@
+import { useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useApiSettings } from '../../app/providers';
 import { EmptyState, ErrorState, LoadingState } from '../../components/common/StatePanel';
-import { useTopologyQuery } from '../../hooks/useApiQueries';
+import {
+  useDeviceQuery,
+  useDevicesQuery,
+  useNetworkQuery,
+  useTopologyQuery,
+} from '../../hooks/useApiQueries';
+import { NodeInspectorPanel } from './NodeInspectorPanel';
+import { TopologyCanvas } from './TopologyCanvas';
+import { TopologyLegend } from './TopologyLegend';
 
 export function TopologyPage() {
   const { apiBaseUrl } = useApiSettings();
   const topologyQuery = useTopologyQuery(apiBaseUrl);
+  const devicesQuery = useDevicesQuery(apiBaseUrl, { limit: 200, offset: 0 });
+  const networkQuery = useNetworkQuery(apiBaseUrl);
+
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const graph = topologyQuery.data;
+
+  // Clear selection automatically if a live refresh removes the previously selected node.
+  useEffect(() => {
+    if (selectedNodeId && graph && !graph.nodes[selectedNodeId]) {
+      setSelectedNodeId(null);
+    }
+  }, [graph, selectedNodeId]);
+
+  const deviceStatusById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const dev of devicesQuery.data?.devices ?? []) {
+      map.set(dev.id, dev.status);
+    }
+    return map;
+  }, [devicesQuery.data]);
+
+  const selectedNode = selectedNodeId && graph ? (graph.nodes[selectedNodeId] ?? null) : null;
+  const shouldFetchSelectedDevice =
+    Boolean(selectedNode) &&
+    selectedNode?.kind !== 'local_interface' &&
+    !deviceStatusById.has(selectedNode?.id ?? '');
+
+  const selectedDeviceQuery = useDeviceQuery(
+    apiBaseUrl,
+    shouldFetchSelectedDevice && selectedNode ? selectedNode.id : '',
+  );
 
   if (topologyQuery.isLoading) {
-    return <LoadingState message="Loading topology graph..." />;
+    return <LoadingState message="Loading network topology graph..." />;
   }
 
   if (topologyQuery.isError) {
@@ -25,19 +67,27 @@ export function TopologyPage() {
     );
   }
 
-  const graph = topologyQuery.data;
   if (!graph) {
     return null;
   }
 
-  const nodes = Object.values(graph.nodes);
-  const edges = Object.values(graph.edges);
+  const allNodes = Object.values(graph.nodes);
+  const allEdges = Object.values(graph.edges);
+  const localInterfaceState = networkQuery.isSuccess ? networkQuery.data.interface.state : null;
+
+  const selectedNodeStatus = selectedNode
+    ? selectedNode.kind === 'local_interface'
+      ? localInterfaceState
+      : (deviceStatusById.get(selectedNode.id) ??
+        (selectedDeviceQuery.isSuccess ? selectedDeviceQuery.data.status : null))
+    : null;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
+      {/* Header summary & manual refresh */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-xs text-zinc-400">
-          Topology foundation view ({graph.node_count} node(s), {graph.edge_count} edge(s)) ·{' '}
+          {graph.node_count} node(s), {graph.edge_count} edge(s) ·{' '}
           {graph.network_context_available
             ? 'Active network context attached'
             : 'Persisted devices only (no active network context)'}
@@ -52,74 +102,51 @@ export function TopologyPage() {
         </button>
       </div>
 
-      {nodes.length === 0 ? (
+      {allNodes.length === 0 ? (
         <EmptyState
           title="No topology nodes available"
           description="Trigger a scan or wait for live monitoring to discover devices before inspecting topology."
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <section className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-            <h2 className="mb-3 text-sm font-semibold text-zinc-200">Nodes ({nodes.length})</h2>
-            <div className="space-y-2 text-xs">
-              {nodes.map((node) => (
-                <div
-                  key={node.id}
-                  className="rounded border border-zinc-800 bg-zinc-950/80 px-3 py-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="break-all font-mono-tabular font-medium text-zinc-100">
-                      {node.id}
-                    </span>
-                    <span className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-300 uppercase">
-                      {node.kind}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 break-all font-mono-tabular text-zinc-400">
-                    IPs: {node.ip_addresses.length > 0 ? node.ip_addresses.join(', ') : '—'}
-                    {node.mac_addresses.length > 0 && ` · MACs: ${node.mac_addresses.join(', ')}`}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
+        <>
+          <TopologyLegend />
 
-          <section className="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4">
-            <h2 className="mb-3 text-sm font-semibold text-zinc-200">
-              Evidence-Backed Edges ({edges.length})
-            </h2>
-            {edges.length === 0 ? (
-              <EmptyState
-                title="No verified edges"
-                description="Edges are only created when direct kernel routing or L2 reachability evidence exists."
+          <div
+            className={
+              selectedNode
+                ? 'grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]'
+                : 'block'
+            }
+          >
+            <TopologyCanvas
+              topology={graph}
+              selectedNodeId={selectedNodeId}
+              searchQuery={searchQuery}
+              deviceStatusById={deviceStatusById}
+              localInterfaceState={localInterfaceState}
+              onSelectNode={setSelectedNodeId}
+              onSearchChange={setSearchQuery}
+            />
+
+            {selectedNode && (
+              <NodeInspectorPanel
+                node={selectedNode}
+                deviceStatus={selectedNodeStatus}
+                statusLoading={
+                  devicesQuery.isLoading ||
+                  (shouldFetchSelectedDevice && selectedDeviceQuery.isLoading)
+                }
+                allEdges={allEdges}
+                onClose={() => setSelectedNodeId(null)}
+                onSelectNode={(nextId) => {
+                  if (graph.nodes[nextId]) {
+                    setSelectedNodeId(nextId);
+                  }
+                }}
               />
-            ) : (
-              <div className="space-y-2 text-xs">
-                {edges.map((edge) => (
-                  <div
-                    key={edge.id}
-                    className="rounded border border-zinc-800 bg-zinc-950/80 px-3 py-2.5"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="break-all font-mono-tabular text-zinc-200">
-                        {edge.source} → {edge.target}
-                      </span>
-                      <span className="font-mono-tabular text-emerald-400">
-                        {Math.round(edge.confidence.value * 100)}% {edge.relation}
-                      </span>
-                    </div>
-                    <div className="mt-1 text-zinc-400">Type: {edge.edge_type}</div>
-                    {edge.evidence.map((ev, idx) => (
-                      <div key={idx} className="mt-1 text-zinc-500">
-                        [{ev.source}] {ev.detail}
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
             )}
-          </section>
-        </div>
+          </div>
+        </>
       )}
     </div>
   );
