@@ -58,12 +58,14 @@ impl TrackedDeviceState {
 #[derive(Debug, Clone, Default)]
 pub struct DeviceSnapshot {
     pub devices: BTreeMap<String, TrackedDeviceState>,
+    last_degraded_methods: Option<Vec<String>>,
 }
 
 impl DeviceSnapshot {
     pub fn new() -> Self {
         Self {
             devices: BTreeMap::new(),
+            last_degraded_methods: None,
         }
     }
 
@@ -204,6 +206,11 @@ impl DeviceSnapshot {
         // CRITICAL SAFEGUARD: If discovery was degraded or had failures,
         // we DO NOT increment missed_scans or mark devices offline!
         if !diagnostics.is_degraded() {
+            if self.last_degraded_methods.take().is_some() {
+                tracing::info!(
+                    "All discovery methods recovered; full active scanning and offline aging enabled."
+                );
+            }
             for (id, tracked) in &mut self.devices {
                 if !seen_ids.contains(id) {
                     tracked.missed_scans += 1;
@@ -226,10 +233,19 @@ impl DeviceSnapshot {
                 }
             }
         } else {
-            tracing::warn!(
-                "Scan was degraded with failed methods: {:?}. Preserving device states without incrementing missed scans.",
-                diagnostics.failed_methods
-            );
+            let changed = self.last_degraded_methods.as_ref() != Some(&diagnostics.failed_methods);
+            if changed {
+                self.last_degraded_methods = Some(diagnostics.failed_methods.clone());
+                tracing::warn!(
+                    "Scan running in degraded mode (failed methods: {:?}). Preserving device states without incrementing missed scans. Grant CAP_NET_RAW/CAP_NET_ADMIN via `setcap` on the binary for full active ARP/ICMP probing.",
+                    diagnostics.failed_methods
+                );
+            } else {
+                tracing::debug!(
+                    "Scan still degraded (failed methods: {:?}); preserving device states.",
+                    diagnostics.failed_methods
+                );
+            }
         }
 
         events
