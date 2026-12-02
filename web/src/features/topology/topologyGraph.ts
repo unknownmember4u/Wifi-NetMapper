@@ -44,8 +44,9 @@ export interface BuiltTopologyGraph {
 }
 
 const NODE_COL_GAP = 270;
-const NODE_ROW_GAP = 165;
-const TIER_GAP = 190;
+const NODE_ROW_GAP = 175;
+const TIER_GAP = 220;
+const GATEWAY_CENTER_CORRIDOR_HALF = 280;
 const LARGE_TOPOLOGY_EDGE_THRESHOLD = 40;
 
 export function formatNodeKindLabel(kind: string): string {
@@ -164,6 +165,14 @@ function computeTierPositions(nodes: TopologyNode[]): Map<string, { x: number; y
     currentY += TIER_GAP;
   }
 
+  // For a clean 3-node topology (local + gateway + 1 device), fan gateway left and device right
+  // so no LocalInterface->Device edge ever passes behind the Gateway card.
+  if (gatewayNodes.length === 1 && deviceNodes.length === 1 && localNodes.length > 0) {
+    positions.set(gatewayNodes[0].id, { x: -220, y: currentY });
+    positions.set(deviceNodes[0].id, { x: 220, y: currentY + 60 });
+    return positions;
+  }
+
   if (gatewayNodes.length > 0) {
     const startX = -((gatewayNodes.length - 1) * NODE_COL_GAP) / 2;
     gatewayNodes.forEach((node, idx) => {
@@ -173,17 +182,34 @@ function computeTierPositions(nodes: TopologyNode[]): Map<string, { x: number; y
   }
 
   if (deviceNodes.length > 0) {
-    const cols = Math.min(6, Math.max(1, Math.ceil(Math.sqrt(deviceNodes.length))));
-    deviceNodes.forEach((node, idx) => {
-      const row = Math.floor(idx / cols);
-      const col = idx % cols;
-      const itemsInRow = Math.min(cols, deviceNodes.length - row * cols);
-      const rowStartX = -((itemsInRow - 1) * NODE_COL_GAP) / 2;
-      positions.set(node.id, {
-        x: rowStartX + col * NODE_COL_GAP,
-        y: currentY + row * NODE_ROW_GAP,
+    if (gatewayNodes.length === 1) {
+      // Split devices symmetrically around the central gateway vertical corridor so skip-tier edges
+      // from LocalInterface clear the Gateway card cleanly.
+      const halfCols = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(deviceNodes.length / 2))));
+      const rowCapacity = halfCols * 2;
+      deviceNodes.forEach((node, idx) => {
+        const row = Math.floor(idx / rowCapacity);
+        const slot = idx % rowCapacity;
+        const side = slot % 2 === 0 ? -1 : 1;
+        const stepOut = Math.floor(slot / 2);
+        positions.set(node.id, {
+          x: side * (GATEWAY_CENTER_CORRIDOR_HALF + stepOut * NODE_COL_GAP),
+          y: currentY + row * NODE_ROW_GAP,
+        });
       });
-    });
+    } else {
+      const cols = Math.min(6, Math.max(1, Math.ceil(Math.sqrt(deviceNodes.length))));
+      deviceNodes.forEach((node, idx) => {
+        const row = Math.floor(idx / cols);
+        const col = idx % cols;
+        const itemsInRow = Math.min(cols, deviceNodes.length - row * cols);
+        const rowStartX = -((itemsInRow - 1) * NODE_COL_GAP) / 2;
+        positions.set(node.id, {
+          x: rowStartX + col * NODE_COL_GAP,
+          y: currentY + row * NODE_ROW_GAP,
+        });
+      });
+    }
   }
 
   return positions;

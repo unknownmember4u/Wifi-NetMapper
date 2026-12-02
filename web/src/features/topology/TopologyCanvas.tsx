@@ -298,7 +298,7 @@ function TopologyCanvasInner({
           onNodeClick={(_event, node) => onSelectNode(node.id)}
           onPaneClick={() => onSelectNode(null)}
           fitView
-          fitViewOptions={{ padding: 0.2 }}
+          fitViewOptions={{ padding: 0.25 }}
           minZoom={0.2}
           maxZoom={2.5}
           nodesConnectable={false}
@@ -306,7 +306,13 @@ function TopologyCanvasInner({
           onlyRenderVisibleElements={built.nodes.length > 60}
           proOptions={{ hideAttribution: true }}
         >
-          <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="#d6d3d1" />
+          <Background
+            variant={BackgroundVariant.Dots}
+            bgColor="#f7f6f2"
+            gap={20}
+            size={1}
+            color="#d6d3d1"
+          />
         </ReactFlow>
       </div>
     </div>

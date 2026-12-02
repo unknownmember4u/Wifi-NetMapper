@@ -24,11 +24,10 @@ function buildCurvedPath(
     return [path, labelX, labelY];
   }
 
-  // Spread parallel edges symmetrically horizontally/vertically so multiple
-  // relationships (e.g. DefaultGateway + L2Reachability) stay distinct and legible.
+  // Spread parallel edges cleanly apart so edge curves and labels never overlap.
   const offsetSlot = parallelIndex - (parallelCount - 1) / 2;
-  const horizontalSpread = offsetSlot * 130;
-  const verticalStagger = offsetSlot * 28;
+  const horizontalSpread = offsetSlot * 420;
+  const verticalStagger = offsetSlot * 36;
   const midX = (sourceX + targetX) / 2 + horizontalSpread;
   const midY = (sourceY + targetY) / 2 + verticalStagger;
   const path = `M ${sourceX},${sourceY} Q ${midX},${midY} ${targetX},${targetY}`;
