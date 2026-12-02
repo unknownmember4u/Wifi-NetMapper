@@ -1,535 +1,273 @@
+mod cli;
+mod present;
+
 use api::{
-    ApiConfig, AppState, MonitorSupervisorConfig, bind_listener, serve_with_listener,
-    spawn_monitor_supervisor,
+    ApiConfig, AppState, DeviceResponse, DevicesListResponse, EventResponse, EventsListResponse,
+    MonitorSupervisorConfig, NetworkContextProvider, NetworkResponse, PaginationMeta,
+    SupervisorEvent, SystemNetworkContextProvider, TopologyResponse, bind_listener,
+    sanitize_scan_failure, serve_with_listener, spawn_monitor_supervisor,
 };
-use clap::{Parser, Subcommand};
-use database::{DbError, DeviceStore, default_db_path, format_timestamp_utc};
-use monitor::{LiveMonitor, MonitorConfig, MonitoringEventType, NetworkScanSource};
-use scanner::arp::ArpDiscovery;
-use scanner::discovery::{DiscoveryConfig, DiscoveryOrchestrator};
-use scanner::icmp::IcmpDiscovery;
-use scanner::interface::{InterfaceState, get_active_network_context, get_interfaces};
-use scanner::neighbor::NeighborDiscovery;
-use std::error::Error;
-use std::net::IpAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
-use topology::{TopologyEngine, TopologyGraph};
+use clap::Parser;
+use cli::{
+    Cli, CliError, Commands, ExportFormat, OutputFormat, validate_device_id, validate_search_query,
+};
+use database::{DbError, DeviceStore, default_db_path};
+use monitor::{MonitorConfig, NetworkScanSource, ScanSource};
+use present::{
+    ExportSummaryOutput, ScanDeviceSummary, ScanOutput, render_devices, render_events,
+    render_interfaces, render_monitor_event, render_network, render_scan_text,
+    render_topology_summary, write_json,
+};
+use scanner::discovery::DiscoveryConfig;
+use scanner::interface::{
+    NetworkContext, get_active_network_context, get_default_gateway, get_interfaces,
+};
+use std::fs::OpenOptions;
+use std::io::{self, ErrorKind, Write};
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+use topology::TopologyEngine;
 use tracing::{Level, info, warn};
 use tracing_subscriber::FmtSubscriber;
 
-#[derive(Parser)]
-#[command(name = "wifi-map")]
-#[command(about = "Wi-Fi Network Map Daemon", long_about = None)]
-struct Cli {
-    /// Path to the SQLite database file.
-    /// Defaults to $XDG_DATA_HOME/wifi-netmapper/devices.db
-    #[arg(long, global = true, value_name = "PATH")]
-    db: Option<PathBuf>,
-
-    #[command(subcommand)]
-    command: Commands,
-}
-
-#[derive(Subcommand)]
-enum Commands {
-    /// Show available interfaces
-    Interfaces,
-    /// Show the active network context
-    Network,
-    /// Discover devices, fingerprint them, and persist results
-    Scan,
-    /// Build and display the network topology graph
-    Topology,
-    /// List all previously persisted devices
-    Devices,
-    /// Monitor the network continuously for changes and events
-    Monitor {
-        /// Polling interval in seconds (default: 5)
-        #[arg(long, default_value = "5")]
-        interval_secs: u64,
-
-        /// Number of consecutive missed scans before declaring a device offline (default: 3)
-        #[arg(long, default_value = "3")]
-        missed_threshold: u32,
-
-        /// Maximum number of scans to run before exiting (defaults to unlimited)
-        #[arg(long)]
-        max_scans: Option<usize>,
-    },
-    /// List recorded network monitoring events
-    Events {
-        /// Optional device ID filter
-        #[arg(long)]
-        device: Option<String>,
-
-        /// Maximum number of events to show (default: 50)
-        #[arg(long, default_value = "50")]
-        limit: usize,
-
-        /// Show only semantic state change events, excluding raw audit observations
-        #[arg(long)]
-        changes_only: bool,
-    },
-    /// Start the local REST API, WebSocket event stream, and live monitor
-    Serve {
-        /// Bind address for the HTTP/WebSocket server (default: 127.0.0.1)
-        #[arg(long, default_value = "127.0.0.1")]
-        bind: IpAddr,
-
-        /// Listening port for the HTTP/WebSocket server (default: 8080)
-        #[arg(long, default_value_t = api::DEFAULT_PORT)]
-        port: u16,
-
-        /// Polling interval in seconds for live monitoring (default: 5)
-        #[arg(long, default_value_t = 5)]
-        interval_secs: u64,
-
-        /// Consecutive missed scans before declaring a device offline (default: 3)
-        #[arg(long, default_value_t = 3)]
-        missed_threshold: u32,
-    },
-}
-
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
-    let subscriber = FmtSubscriber::builder()
-        .with_max_level(Level::INFO)
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).expect("setting default subscriber failed");
-
+async fn main() -> ExitCode {
     let cli = Cli::parse();
+
+    let log_level = if cli.quiet {
+        Level::ERROR
+    } else if cli.verbose {
+        Level::INFO
+    } else {
+        Level::WARN
+    };
+
+    let subscriber = FmtSubscriber::builder()
+        .with_max_level(log_level)
+        .with_writer(io::stderr)
+        .finish();
+    let _ = tracing::subscriber::set_global_default(subscriber);
+
+    match run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("ERROR: {err}");
+            ExitCode::from(err.exit_code())
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), CliError> {
+    let db_path = cli.db.clone().unwrap_or_else(default_db_path);
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
 
     match &cli.command {
         Commands::Interfaces => {
-            info!("Running interfaces enumeration...");
-            println!("INTERFACES");
-            println!("────────────────────────────────────");
-            println!("{:<10} {:<11} MAC", "NAME", "STATE");
-
-            let interfaces = get_interfaces()?;
-            for iface in interfaces {
-                let state_str = match iface.state {
-                    InterfaceState::Up => "UP",
-                    InterfaceState::Down => "DOWN",
-                    InterfaceState::Unknown => "UNKNOWN",
-                };
-                let mac_str = iface.mac.unwrap_or_else(|| "...".to_string());
-                println!("{:<10} {:<11} {}", iface.name, state_str, mac_str);
-            }
+            info!("Enumerating Linux network interfaces...");
+            let interfaces = get_interfaces()
+                .map_err(|e| CliError::Runtime(format!("Failed to enumerate interfaces: {e}")))?;
+            let active_route = get_default_gateway().ok();
+            render_interfaces(
+                &mut stdout,
+                cli.output,
+                cli.quiet,
+                &interfaces,
+                active_route.as_ref(),
+            )
+            .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
         }
 
         Commands::Network => {
             info!("Detecting active network context...");
-            let ctx = get_active_network_context()?;
-            println!("NETWORK");
-            println!("────────────────────────────────────");
-            println!("Interface : {}", ctx.interface.name);
-            println!("Address   : {}", ctx.address);
-            println!("Gateway   : {}", ctx.gateway);
-            println!("Network   : {}", ctx.network);
+            let ctx = get_active_network_context().map_err(|_| {
+                CliError::NetworkUnavailable(
+                    "No active network interface or default gateway found.".to_string(),
+                )
+            })?;
+            render_network(&mut stdout, cli.output, cli.quiet, &ctx)
+                .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
         }
 
         Commands::Scan => {
             info!("Detecting active network context...");
-            let ctx = get_active_network_context()?;
-            println!("NETWORK");
-            println!("────────────────────────────────────");
-            println!("Interface : {}", ctx.interface.name);
-            println!("Address   : {}", ctx.address);
-            println!("Gateway   : {}", ctx.gateway);
-            println!("Network   : {}", ctx.network);
-            println!();
+            let ctx = get_active_network_context().map_err(|_| {
+                CliError::NetworkUnavailable(
+                    "No active network interface or default gateway found.".to_string(),
+                )
+            })?;
+            let scan_source = NetworkScanSource::new(ctx.clone(), DiscoveryConfig::default());
+            let scan_output = execute_scan(&ctx, &scan_source, &db_path).await?;
 
-            println!("DISCOVERY");
-            println!("────────────────────────────────────");
-            let config = DiscoveryConfig::default();
-            println!(
-                "ARP        : {}",
-                if config.arp_enabled {
-                    "enabled"
-                } else {
-                    "disabled"
+            if cli.output == OutputFormat::Json {
+                if scan_output.degraded {
+                    present::emit_scan_degraded_diagnostics(
+                        &mut stderr,
+                        &scan_output.failed_methods,
+                    )
+                    .map_err(|e| CliError::Runtime(format!("Failed to write stderr: {e}")))?;
                 }
-            );
-            println!(
-                "ICMP       : {}",
-                if config.icmp_enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            );
-            println!(
-                "Neighbor   : {}",
-                if config.neighbor_enabled {
-                    "enabled"
-                } else {
-                    "disabled"
-                }
-            );
-            println!();
-
-            let mut orchestrator = DiscoveryOrchestrator::new();
-            if config.arp_enabled {
-                orchestrator.add_method(Box::new(ArpDiscovery));
+                write_json(&scan_output, &mut stdout)
+                    .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
+            } else {
+                render_scan_text(&mut stdout, &mut stderr, cli.quiet, &scan_output, &db_path)
+                    .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
             }
-            if config.icmp_enabled {
-                orchestrator.add_method(Box::new(IcmpDiscovery));
-            }
-            if config.neighbor_enabled {
-                orchestrator.add_method(Box::new(NeighborDiscovery));
-            }
-
-            let observations = orchestrator.run(&ctx, &config).await;
-
-            println!("OBSERVATIONS");
-            println!("────────────────────────────────────────────────────");
-            println!("{:<12} {:<15} MAC", "SOURCE", "IP");
-
-            for obs in &observations {
-                let source = match obs.source {
-                    scanner::observation::DiscoverySource::Arp => "ARP",
-                    scanner::observation::DiscoverySource::Icmp => "ICMP",
-                    scanner::observation::DiscoverySource::NeighborTable => "NEIGHBOR",
-                };
-                let mac = obs.mac.as_deref().unwrap_or("-");
-                println!("{:<12} {:<15} {}", source, obs.ip, mac);
-            }
-            println!();
-            println!("Total observations: {}", observations.len());
-
-            let remote_devices = correlate_remote_devices(&ctx, observations);
-
-            let fingerprint_engine = fingerprint::FingerprintEngine::new();
-            let final_devices = fingerprint_engine.fingerprint_devices(remote_devices).await;
-
-            println!("\nCORRELATED DEVICES");
-            println!("──────────────────────────────────────────────────────────────────────────");
-            println!(
-                "{:<25} {:<20} {:<20} {:<15} MAC(s)",
-                "ID", "VENDOR", "HOSTNAME(s)", "IP(s)"
-            );
-
-            for dev in &final_devices {
-                let ips = dev
-                    .ip_addresses
-                    .iter()
-                    .map(|ip| ip.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let macs = dev
-                    .mac_addresses
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let hostnames = dev.hostnames.iter().cloned().collect::<Vec<_>>().join(",");
-
-                let macs_str = if macs.is_empty() { "-" } else { &macs };
-                let hostnames_str = if hostnames.is_empty() {
-                    "-"
-                } else {
-                    &hostnames
-                };
-                let vendor_str = dev.vendor.as_deref().unwrap_or("-");
-
-                println!(
-                    "{:<25} {:<20} {:<20} {:<15} {}",
-                    dev.id, vendor_str, hostnames_str, ips, macs_str
-                );
-            }
-            println!();
-            println!("Total correlated devices: {}", final_devices.len());
-
-            // ── Persistence ────────────────────────────────────────────────
-            println!("\nPERSISTENCE");
-            println!("────────────────────────────────────");
-            let db_path = cli.db.clone().unwrap_or_else(default_db_path);
-            println!("Database  : {}", db_path.display());
-
-            match persist_scan_devices(&final_devices, &db_path) {
-                Err(e) => {
-                    eprintln!(
-                        "ERROR: Could not open database at {}: {}",
-                        db_path.display(),
-                        e
-                    );
-                    eprintln!("Scan results were NOT persisted.");
-                }
-                Ok((ok_count, err_count)) => {
-                    println!("Persisted : {} device(s)", ok_count);
-                    if err_count > 0 {
-                        println!(
-                            "Errors    : {} device(s) failed to persist (see warnings above)",
-                            err_count
-                        );
-                    }
-                }
-            }
-
-            let topology_engine = TopologyEngine::new();
-            let topo_graph = topology_engine.build(Some(&ctx), &final_devices)?;
-            print_topology_summary(&topo_graph);
-        }
-
-        Commands::Devices => {
-            let db_path = cli.db.clone().unwrap_or_else(default_db_path);
-            println!("PERSISTED DEVICES");
-            println!("────────────────────────────────────");
-            println!("Database  : {}", db_path.display());
-            println!();
-
-            let store = match DeviceStore::open(&db_path) {
-                Ok(s) => s,
-                Err(DbError::Path(e)) => {
-                    eprintln!("ERROR: Cannot open database: {}", e);
-                    return Ok(());
-                }
-                Err(e) => {
-                    eprintln!("ERROR: {}", e);
-                    return Ok(());
-                }
-            };
-
-            let devices = store.list_devices()?;
-            if devices.is_empty() {
-                println!("No devices persisted yet. Run `scan` first.");
-                return Ok(());
-            }
-
-            println!(
-                "{:<25} {:<20} {:<15} {:<8} {:<24} LAST SEEN",
-                "ID", "VENDOR", "HOSTNAME(s)", "STATUS", "FIRST SEEN"
-            );
-            println!("{}", "─".repeat(110));
-
-            for row in &devices {
-                let vendor = row.vendor.as_deref().unwrap_or("-");
-                let hostnames = row.hostnames().unwrap_or_default().join(",");
-                let hostnames_str = if hostnames.is_empty() {
-                    "-".to_string()
-                } else {
-                    hostnames
-                };
-                let first_seen_str = format_timestamp_utc(row.first_seen_ms);
-                let last_seen_str = format_timestamp_utc(row.last_seen_ms);
-
-                println!(
-                    "{:<25} {:<20} {:<15} {:<8} {:<24} {}",
-                    row.id, vendor, hostnames_str, row.status, first_seen_str, last_seen_str
-                );
-
-                // Show address details
-                let addrs = store.list_addresses(&row.id).unwrap_or_default();
-                for addr in &addrs {
-                    let mac = addr.mac.as_deref().unwrap_or("-");
-                    let iface = addr.interface.as_deref().unwrap_or("-");
-                    let addr_last_seen = format_timestamp_utc(addr.last_seen_ms);
-                    println!(
-                        "  IP: {:<16} MAC: {:<18} IFACE: {:<8} LAST SEEN: {}",
-                        addr.ip, mac, iface, addr_last_seen
-                    );
-                }
-            }
-            println!();
-            println!("Total: {} device(s)", devices.len());
         }
 
         Commands::Topology => {
             info!("Detecting active network context...");
-            let ctx = get_active_network_context()?;
-            println!("NETWORK");
-            println!("────────────────────────────────────");
-            println!("Interface : {}", ctx.interface.name);
-            println!("Address   : {}", ctx.address);
-            println!("Gateway   : {}", ctx.gateway);
-            println!("Network   : {}", ctx.network);
-            println!();
+            let ctx = get_active_network_context().map_err(|_| {
+                CliError::NetworkUnavailable(
+                    "No active network interface or default gateway found.".to_string(),
+                )
+            })?;
 
-            println!("Running discovery...");
-            let config = DiscoveryConfig::default();
-            let mut orchestrator = DiscoveryOrchestrator::new();
-            if config.arp_enabled {
-                orchestrator.add_method(Box::new(ArpDiscovery));
+            let scan_source = NetworkScanSource::new(ctx.clone(), DiscoveryConfig::default());
+            let (final_devices, diagnostics) = scan_source
+                .scan()
+                .await
+                .map_err(|e| CliError::Runtime(format!("Discovery scan failed: {e}")))?;
+
+            if diagnostics.is_degraded() {
+                let failures: Vec<_> = diagnostics
+                    .failed_methods
+                    .iter()
+                    .map(|raw| sanitize_scan_failure(raw))
+                    .collect();
+                present::emit_scan_degraded_diagnostics(&mut stderr, &failures)
+                    .map_err(|e| CliError::Runtime(format!("Failed to write stderr: {e}")))?;
             }
-            if config.icmp_enabled {
-                orchestrator.add_method(Box::new(IcmpDiscovery));
+
+            let topo_graph = TopologyEngine::new()
+                .build(Some(&ctx), &final_devices)
+                .map_err(|e| CliError::Runtime(format!("Topology generation failed: {e}")))?;
+
+            if cli.output == OutputFormat::Json {
+                let resp = TopologyResponse::from_graph(topo_graph, true);
+                write_json(&resp, &mut stdout)
+                    .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
+            } else {
+                if !cli.quiet {
+                    render_network(&mut stdout, OutputFormat::Text, false, &ctx)
+                        .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
+                    writeln!(stdout)
+                        .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
+                }
+                render_topology_summary(&mut stdout, &topo_graph, cli.quiet)
+                    .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
             }
-            if config.neighbor_enabled {
-                orchestrator.add_method(Box::new(NeighborDiscovery));
-            }
-
-            let observations = orchestrator.run(&ctx, &config).await;
-            let interface_name = Some(ctx.interface.name.clone());
-            let correlated_devices =
-                scanner::correlation::CorrelationEngine::correlate(observations, interface_name);
-
-            let fingerprint_engine = fingerprint::FingerprintEngine::new();
-            let final_devices = fingerprint_engine
-                .fingerprint_devices(correlated_devices)
-                .await;
-
-            let topology_engine = TopologyEngine::new();
-            let topo_graph = topology_engine.build(Some(&ctx), &final_devices)?;
-            print_topology_summary(&topo_graph);
         }
 
-        Commands::Monitor {
-            interval_secs,
-            missed_threshold,
-            max_scans,
+        Commands::Devices {
+            limit,
+            offset,
+            status,
+            search,
         } => {
-            let db_path = cli.db.clone().unwrap_or_else(default_db_path);
-            println!("LIVE NETWORK MONITOR");
-            println!("──────────────────────────────────────────────────────────────────────────");
-            println!("Database        : {}", db_path.display());
-            println!("Scan Interval   : {}s", interval_secs);
-            println!("Missed Threshold: {} scans", missed_threshold);
-            if let Some(m) = max_scans {
-                println!("Max Scans       : {}", m);
-            }
-            println!("Press Ctrl+C to stop monitoring cleanly.\n");
-
-            let ctx = match get_active_network_context() {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("ERROR: Failed to detect active network interface: {}", e);
-                    return Ok(());
-                }
+            let search_trimmed = match search {
+                Some(q) => Some(validate_search_query(q)?),
+                None => None,
             };
-
-            let discovery_config = DiscoveryConfig::default();
-            let scan_source = Arc::new(NetworkScanSource::new(ctx, discovery_config));
-            let monitor_config =
-                MonitorConfig::new(Duration::from_secs(*interval_secs), *missed_threshold);
-            let live_monitor = LiveMonitor::new(monitor_config, db_path, scan_source);
-
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<monitor::MonitoringEvent>(100);
-            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-
-            // Spawn Ctrl+C listener
-            let s_tx = shutdown_tx.clone();
-            tokio::spawn(async move {
-                if let Ok(()) = tokio::signal::ctrl_c().await {
-                    println!("\nShutdown requested (Ctrl+C). Stopping monitor...");
-                    let _ = s_tx.send(true);
-                }
-            });
-
-            // Spawn event receiver and printer
-            let printer_handle = tokio::spawn(async move {
-                println!(
-                    "{:<23} {:<22} {:<24} DETAILS",
-                    "TIMESTAMP", "EVENT TYPE", "DEVICE ID"
-                );
-                println!("{}", "─".repeat(95));
-                while let Some(event) = rx.recv().await {
-                    let ts_str = format_timestamp_utc(event.timestamp_ms);
-                    let ev_type_str = match event.event_type {
-                        MonitoringEventType::DeviceFirstObserved => "[FIRST OBSERVED]",
-                        MonitoringEventType::DeviceReobserved => "[REOBSERVED]",
-                        MonitoringEventType::DeviceChanged => "[CHANGED]",
-                        MonitoringEventType::DeviceOffline => "[OFFLINE]",
-                    };
-                    let details = serde_json::to_string(&event.metadata).unwrap_or_default();
-                    println!(
-                        "{:<23} {:<22} {:<24} {}",
-                        ts_str, ev_type_str, event.device_id, details
-                    );
-                }
-            });
-
-            if let Err(e) = live_monitor.run(tx, shutdown_rx, *max_scans).await {
-                eprintln!("Monitor error: {}", e);
-            }
-
-            let _ = printer_handle.await;
-            println!("Monitor terminated.");
+            let resp = query_persisted_devices(
+                &db_path,
+                status.map(|s| s.as_str()),
+                search_trimmed.as_deref(),
+                *limit as usize,
+                *offset as usize,
+            )?;
+            render_devices(&mut stdout, cli.output, cli.quiet, &resp)
+                .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
         }
 
         Commands::Events {
             device,
             limit,
+            offset,
             changes_only,
         } => {
-            let db_path = cli.db.clone().unwrap_or_else(default_db_path);
-            println!("MONITORING EVENTS");
-            println!("──────────────────────────────────────────────────────────────────────────");
-            println!("Database  : {}", db_path.display());
-            if *changes_only {
-                println!("Filter    : State changes only (excluding raw audit observations)");
+            if let Some(id) = device {
+                validate_device_id(id)?;
             }
-            println!();
+            let resp = query_persisted_events(
+                &db_path,
+                device.as_deref(),
+                *limit as usize,
+                *offset as usize,
+                *changes_only,
+            )?;
+            render_events(&mut stdout, cli.output, cli.quiet, &resp)
+                .map_err(|e| CliError::Runtime(format!("Failed to write output: {e}")))?;
+        }
 
-            let store = match DeviceStore::open(&db_path) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("ERROR: Cannot open database: {}", e);
-                    return Ok(());
+        Commands::Monitor { monitor, max_scans } => {
+            drop(stdout);
+            drop(stderr);
+            run_cli_monitor(
+                &db_path,
+                cli.output,
+                cli.quiet,
+                monitor.interval_secs,
+                monitor.missed_threshold,
+                max_scans.map(|m| m as usize),
+            )
+            .await?;
+        }
+
+        Commands::Export {
+            format,
+            file,
+            force,
+        } => {
+            let provider = SystemNetworkContextProvider;
+            let topo_resp = build_persisted_topology(&db_path, &provider)?;
+            match format {
+                ExportFormat::Json => {
+                    if let Some(target_path) = file {
+                        write_topology_export_file(&topo_resp, target_path, *force)?;
+                        if cli.output == OutputFormat::Json {
+                            let summary = ExportSummaryOutput {
+                                status: "exported".to_string(),
+                                format: "json".to_string(),
+                                file: target_path.display().to_string(),
+                                node_count: topo_resp.node_count,
+                                edge_count: topo_resp.edge_count,
+                            };
+                            write_json(&summary, &mut stdout).map_err(|e| {
+                                CliError::Runtime(format!("Failed to write output: {e}"))
+                            })?;
+                        } else if !cli.quiet {
+                            writeln!(
+                                stdout,
+                                "Exported topology ({} node(s), {} edge(s)) to {}",
+                                topo_resp.node_count,
+                                topo_resp.edge_count,
+                                target_path.display()
+                            )
+                            .map_err(|e| {
+                                CliError::Runtime(format!("Failed to write output: {e}"))
+                            })?;
+                        }
+                    } else {
+                        write_json(&topo_resp, &mut stdout).map_err(|e| {
+                            CliError::Runtime(format!("Failed to write output: {e}"))
+                        })?;
+                    }
                 }
-            };
-
-            let events = if let Some(d) = device {
-                store.list_events(d, *limit)?
-            } else {
-                store.list_all_events(*limit)?
-            };
-
-            let events: Vec<_> = if *changes_only {
-                events
-                    .into_iter()
-                    .filter(|ev| ev.event_type != "observed")
-                    .collect()
-            } else {
-                events
-            };
-
-            if events.is_empty() {
-                println!("No matching events recorded yet.");
-                return Ok(());
-            }
-
-            println!(
-                "{:<23} {:<28} {:<24} METADATA",
-                "TIMESTAMP", "EVENT TYPE", "DEVICE ID"
-            );
-            println!("{}", "─".repeat(100));
-            for ev in &events {
-                let ts_str = format_timestamp_utc(ev.timestamp_ms);
-                let dev_id = ev.device_id.as_deref().unwrap_or("-");
-                let ev_label = match ev.event_type.as_str() {
-                    "device_first_observed" => "[CHANGE] First Observed",
-                    "device_reobserved" => "[CHANGE] Reobserved",
-                    "device_changed" => "[CHANGE] Attributes Changed",
-                    "device_offline" => "[CHANGE] Offline",
-                    "observed" => "[AUDIT] Raw Observation",
-                    other => other,
-                };
-                println!(
-                    "{:<23} {:<28} {:<24} {}",
-                    ts_str, ev_label, dev_id, ev.metadata_json
-                );
             }
         }
 
         Commands::Serve {
             bind,
             port,
-            interval_secs,
-            missed_threshold,
+            monitor,
         } => {
-            if *interval_secs == 0 {
-                return Err("interval-secs must be at least 1".into());
-            }
-            if *missed_threshold == 0 {
-                return Err("missed-threshold must be at least 1".into());
-            }
+            drop(stdout);
+            drop(stderr);
 
-            let db_path = cli.db.clone().unwrap_or_else(default_db_path);
             // Initialize schema eagerly so health/read endpoints succeed immediately.
-            let _ = DeviceStore::open(&db_path)?;
+            DeviceStore::open(&db_path).map_err(|e| map_db_error("open database", e))?;
 
             let config = ApiConfig {
                 bind_addr: *bind,
@@ -538,8 +276,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 ..ApiConfig::default()
             };
 
-            let listener = bind_listener(config.socket_addr()).await?;
-            let bound_addr = listener.local_addr()?;
+            let listener = bind_listener(config.socket_addr())
+                .await
+                .map_err(|e| CliError::Runtime(e.to_string()))?;
+            let bound_addr = listener
+                .local_addr()
+                .map_err(|e| CliError::Runtime(format!("Failed to inspect bound address: {e}")))?;
 
             if !config.is_loopback() {
                 warn!(
@@ -553,29 +295,35 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
             let supervisor_config = MonitorSupervisorConfig {
                 monitor_config: MonitorConfig::new(
-                    Duration::from_secs(*interval_secs),
-                    *missed_threshold,
+                    Duration::from_secs(monitor.interval_secs),
+                    monitor.missed_threshold,
                 ),
                 scan_timeout: config.scan_timeout,
                 ..MonitorSupervisorConfig::default()
             };
             let supervisor_handle = spawn_monitor_supervisor(state.clone(), supervisor_config);
 
-            println!("WIFI-NETMAPPER API SERVER");
-            println!("──────────────────────────────────────────────────────────────────────────");
-            println!("Listen    : http://{}", bound_addr);
-            println!("WebSocket : ws://{}/ws (and /api/v1/ws/events)", bound_addr);
-            println!("Database  : {}", db_path.display());
-            println!(
-                "Security  : {}",
-                if config.is_loopback() {
-                    "loopback-only (local trust boundary)"
-                } else {
-                    "NON-LOOPBACK (exposed beyond localhost)"
-                }
-            );
-            println!("Monitor   : supervised (auto-starts/restarts with active network context)");
-            println!("Press Ctrl+C to shut down cleanly.\n");
+            if !cli.quiet {
+                println!("WIFI-NETMAPPER API SERVER");
+                println!(
+                    "──────────────────────────────────────────────────────────────────────────"
+                );
+                println!("Listen    : http://{}", bound_addr);
+                println!("WebSocket : ws://{}/ws (and /api/v1/ws/events)", bound_addr);
+                println!("Database  : {}", db_path.display());
+                println!(
+                    "Security  : {}",
+                    if config.is_loopback() {
+                        "loopback-only (local trust boundary)"
+                    } else {
+                        "NON-LOOPBACK (exposed beyond localhost)"
+                    }
+                );
+                println!(
+                    "Monitor   : supervised (auto-starts/restarts with active network context)"
+                );
+                println!("Press Ctrl+C to shut down cleanly.\n");
+            }
 
             let s_tx = shutdown_tx.clone();
             tokio::spawn(async move {
@@ -585,7 +333,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 }
             });
 
-            serve_with_listener(listener, state, shutdown_rx).await?;
+            serve_with_listener(listener, state, shutdown_rx)
+                .await
+                .map_err(|e| CliError::Runtime(e.to_string()))?;
             let _ = shutdown_tx.send(true);
             let _ = supervisor_handle.await;
             info!("API server terminated cleanly.");
@@ -595,126 +345,59 @@ async fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn print_topology_summary(graph: &TopologyGraph) {
-    println!("\nTOPOLOGY GRAPH");
-    println!("──────────────────────────────────────────────────────────────────────────");
-    let mut gw_count = 0;
-    let mut iface_count = 0;
-    let mut dev_count = 0;
-    for node in graph.nodes.values() {
-        match node.kind {
-            topology::NodeKind::Gateway => gw_count += 1,
-            topology::NodeKind::LocalInterface => iface_count += 1,
-            topology::NodeKind::Device => dev_count += 1,
+fn map_db_error(action: &str, err: DbError) -> CliError {
+    match err {
+        DbError::NotFound(id) => CliError::Database(format!("Device not found: {id}")),
+        DbError::Path(_) => CliError::Database(format!("Cannot {action}: invalid database path")),
+        other => {
+            tracing::error!("Database error during {action}: {}", other);
+            CliError::Database(format!("Database failure while trying to {action}"))
         }
-    }
-
-    let mut obs_count = 0;
-    let mut inf_count = 0;
-    for edge in graph.edges.values() {
-        match edge.relation {
-            topology::RelationKind::Observed => obs_count += 1,
-            topology::RelationKind::Inferred => inf_count += 1,
-        }
-    }
-
-    println!(
-        "Nodes: {} ({} Gateway, {} Local Interface, {} Device)",
-        graph.nodes.len(),
-        gw_count,
-        iface_count,
-        dev_count
-    );
-    println!(
-        "Edges: {} ({} Observed, {} Inferred)",
-        graph.edges.len(),
-        obs_count,
-        inf_count
-    );
-    println!();
-
-    if !graph.nodes.is_empty() {
-        println!(
-            "{:<25} {:<16} {:<18} {:<18} HOSTNAME(s)",
-            "NODE ID", "KIND", "IP(s)", "MAC(s)"
-        );
-        println!("{}", "─".repeat(95));
-        for node in graph.nodes.values() {
-            let kind_str = match node.kind {
-                topology::NodeKind::Gateway => "Gateway",
-                topology::NodeKind::LocalInterface => "LocalInterface",
-                topology::NodeKind::Device => "Device",
-            };
-            let ips = node
-                .ip_addresses
-                .iter()
-                .map(|ip| ip.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            let macs = node
-                .mac_addresses
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(",");
-            let hostnames = node.hostnames.iter().cloned().collect::<Vec<_>>().join(",");
-
-            let ips_str = if ips.is_empty() { "-" } else { &ips };
-            let macs_str = if macs.is_empty() { "-" } else { &macs };
-            let hostnames_str = if hostnames.is_empty() {
-                "-"
-            } else {
-                &hostnames
-            };
-
-            println!(
-                "{:<25} {:<16} {:<18} {:<18} {}",
-                node.id, kind_str, ips_str, macs_str, hostnames_str
-            );
-        }
-        println!();
-    }
-
-    if !graph.edges.is_empty() {
-        println!("{:<11} {:<18} {:<6} RELATIONSHIP", "STATUS", "TYPE", "CONF");
-        println!("{}", "─".repeat(95));
-        for edge in graph.edges.values() {
-            let status_str = match edge.relation {
-                topology::RelationKind::Observed => "[OBSERVED]",
-                topology::RelationKind::Inferred => "[INFERRED]",
-            };
-            let type_str = match edge.edge_type {
-                topology::EdgeType::DefaultGateway => "DefaultGateway",
-                topology::EdgeType::L2Reachability => "L2Reachability",
-            };
-            let conf_pct = format!("{:.0}%", edge.confidence.value() * 100.0);
-
-            println!(
-                "{:<11} {:<18} {:<6} {} -> {}",
-                status_str, type_str, conf_pct, edge.source, edge.target
-            );
-            for ev in &edge.evidence {
-                println!("            ↳ Evidence: {} ({})", ev.detail, ev.source);
-            }
-        }
-        println!();
     }
 }
 
-fn correlate_remote_devices(
-    ctx: &scanner::interface::NetworkContext,
-    observations: Vec<scanner::observation::Observation>,
-) -> Vec<scanner::device::Device> {
-    let interface_name = Some(ctx.interface.name.clone());
-    scanner::correlation::CorrelationEngine::correlate(observations, interface_name)
-        .into_iter()
-        .filter(|dev| !ctx.is_local_device(dev))
-        .collect()
+async fn execute_scan(
+    ctx: &NetworkContext,
+    scan_source: &dyn ScanSource,
+    db_path: &Path,
+) -> Result<ScanOutput, CliError> {
+    let started = Instant::now();
+    let (final_devices, diagnostics) = scan_source
+        .scan()
+        .await
+        .map_err(|e| CliError::Runtime(format!("Discovery scan failed: {e}")))?;
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    let (persisted, failed_persists) = persist_scan_devices(&final_devices, db_path)
+        .map_err(|e| map_db_error("persist scan results", e))?;
+
+    let topo_graph = TopologyEngine::new()
+        .build(Some(ctx), &final_devices)
+        .map_err(|e| CliError::Runtime(format!("Topology generation failed: {e}")))?;
+
+    let degraded = diagnostics.is_degraded();
+    let failed_methods = diagnostics
+        .failed_methods
+        .iter()
+        .map(|raw| sanitize_scan_failure(raw))
+        .collect();
+
+    Ok(ScanOutput {
+        network: NetworkResponse::from(ctx),
+        devices_discovered: final_devices.len(),
+        persisted,
+        failed_persists,
+        degraded,
+        failed_methods,
+        duration_ms,
+        devices: final_devices.iter().map(ScanDeviceSummary::from).collect(),
+        topology: TopologyResponse::from_graph(topo_graph, true),
+    })
 }
 
 fn persist_scan_devices(
     devices: &[scanner::device::Device],
-    db_path: &std::path::Path,
+    db_path: &Path,
 ) -> Result<(usize, usize), DbError> {
     let mut store = DeviceStore::open(db_path)?;
     let results = store.upsert_devices(devices);
@@ -726,21 +409,369 @@ fn persist_scan_devices(
             Err(e) => {
                 err_count += 1;
                 warn!("Failed to persist device {}: {}", dev.id, e);
-                eprintln!("WARN: Failed to persist {}: {}", dev.id, e);
             }
         }
     }
     Ok((ok_count, err_count))
 }
 
+fn query_persisted_devices(
+    db_path: &Path,
+    status: Option<&str>,
+    search: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> Result<DevicesListResponse, CliError> {
+    let store = DeviceStore::open(db_path).map_err(|e| map_db_error("open database", e))?;
+    let (rows, total) = store
+        .query_devices(status, search, limit, offset)
+        .map_err(|e| map_db_error("query devices", e))?;
+
+    let mut devices = Vec::with_capacity(rows.len());
+    for row in rows {
+        let addrs = store
+            .list_addresses(&row.id)
+            .map_err(|e| map_db_error("read device addresses", e))?;
+        devices.push(DeviceResponse::from_rows(row, addrs));
+    }
+
+    Ok(DevicesListResponse {
+        devices,
+        pagination: PaginationMeta {
+            limit,
+            offset,
+            total,
+        },
+    })
+}
+
+fn query_persisted_events(
+    db_path: &Path,
+    device: Option<&str>,
+    limit: usize,
+    offset: usize,
+    changes_only: bool,
+) -> Result<EventsListResponse, CliError> {
+    let store = DeviceStore::open(db_path).map_err(|e| map_db_error("open database", e))?;
+    let rows = if let Some(dev_id) = device {
+        store
+            .list_events_paginated(dev_id, limit, offset, changes_only)
+            .map_err(|e| map_db_error("query device events", e))?
+    } else {
+        store
+            .list_all_events_paginated(limit, offset, changes_only)
+            .map_err(|e| map_db_error("query events", e))?
+    };
+
+    let events: Vec<EventResponse> = rows.into_iter().map(EventResponse::from).collect();
+    let returned = events.len();
+    Ok(EventsListResponse {
+        events,
+        limit,
+        offset,
+        returned,
+    })
+}
+
+fn build_persisted_topology(
+    db_path: &Path,
+    network_provider: &dyn NetworkContextProvider,
+) -> Result<TopologyResponse, CliError> {
+    if !db_path.exists() {
+        return Err(CliError::Database(
+            "Database file does not exist; run `scan` first or pass an existing --db path"
+                .to_string(),
+        ));
+    }
+    let store = DeviceStore::open(db_path).map_err(|e| map_db_error("open database", e))?;
+    let devices = store
+        .load_all_devices()
+        .map_err(|e| map_db_error("load persisted devices", e))?;
+    let ctx = network_provider.current_context().ok();
+    let graph = TopologyEngine::new()
+        .build(ctx.as_ref(), &devices)
+        .map_err(|e| CliError::Runtime(format!("Topology generation failed: {e}")))?;
+
+    Ok(TopologyResponse::from_graph(graph, ctx.is_some()))
+}
+
+fn write_topology_export_file(
+    topo: &TopologyResponse,
+    target_path: &Path,
+    force: bool,
+) -> Result<(), CliError> {
+    let payload = serde_json::to_string_pretty(topo)
+        .map_err(|e| CliError::Export(format!("Failed to serialize topology JSON: {e}")))?;
+
+    let mut opts = OpenOptions::new();
+    opts.write(true);
+    if force {
+        opts.create(true).truncate(true);
+    } else {
+        opts.create_new(true);
+    }
+
+    let mut file = opts.open(target_path).map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => CliError::Export(format!(
+            "Output file '{}' already exists; pass --force to overwrite",
+            target_path.display()
+        )),
+        ErrorKind::NotFound => CliError::Export(format!(
+            "Output directory for '{}' does not exist",
+            target_path.display()
+        )),
+        ErrorKind::PermissionDenied => CliError::Export(format!(
+            "Permission denied writing to '{}'",
+            target_path.display()
+        )),
+        _ => CliError::Export(format!(
+            "Cannot write export file '{}': {e}",
+            target_path.display()
+        )),
+    })?;
+
+    writeln!(file, "{payload}")
+        .and_then(|()| file.flush())
+        .map_err(|e| CliError::Export(format!("Failed writing export file: {e}")))
+}
+
+async fn run_cli_monitor(
+    db_path: &Path,
+    output: OutputFormat,
+    quiet: bool,
+    interval_secs: u64,
+    missed_threshold: u32,
+    max_scans: Option<usize>,
+) -> Result<(), CliError> {
+    // Validate/initialize database upfront so invalid --db paths fail loudly.
+    DeviceStore::open(db_path).map_err(|e| map_db_error("open database", e))?;
+
+    if output == OutputFormat::Text && !quiet {
+        println!("LIVE NETWORK MONITOR");
+        println!("──────────────────────────────────────────────────────────────────────────");
+        println!("Database        : {}", db_path.display());
+        println!("Scan Interval   : {}s", interval_secs);
+        println!("Missed Threshold: {} scans", missed_threshold);
+        if let Some(m) = max_scans {
+            println!("Max Scans       : {}", m);
+        }
+        println!("Press Ctrl+C to stop monitoring cleanly.\n");
+        println!(
+            "{:<23} {:<22} {:<24} DETAILS",
+            "TIMESTAMP", "EVENT TYPE", "DEVICE ID"
+        );
+        println!("{}", "─".repeat(95));
+    }
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let config = ApiConfig {
+        db_path: db_path.to_path_buf(),
+        ..ApiConfig::default()
+    };
+    let state = AppState::new(config, shutdown_rx.clone());
+    let mut event_rx = state.event_tx.subscribe();
+    let (status_tx, mut status_rx) = tokio::sync::mpsc::channel::<SupervisorEvent>(32);
+
+    let supervisor_config = MonitorSupervisorConfig {
+        monitor_config: MonitorConfig::new(Duration::from_secs(interval_secs), missed_threshold),
+        max_scans,
+        status_tx: Some(status_tx),
+        ..MonitorSupervisorConfig::default()
+    };
+    let supervisor_handle = spawn_monitor_supervisor(state, supervisor_config);
+
+    let s_tx = shutdown_tx.clone();
+    tokio::spawn(async move {
+        if let Ok(()) = tokio::signal::ctrl_c().await {
+            if !quiet {
+                eprintln!("\nShutdown requested (Ctrl+C). Stopping monitor...");
+            }
+            let _ = s_tx.send(true);
+        }
+    });
+
+    let mut mon_shutdown = shutdown_rx;
+    loop {
+        tokio::select! {
+            biased;
+            changed = mon_shutdown.changed() => {
+                if changed.is_err() || *mon_shutdown.borrow() {
+                    break;
+                }
+            }
+            status_opt = status_rx.recv() => {
+                match status_opt {
+                    Some(SupervisorEvent::WaitingForNetwork) => {
+                        if !quiet {
+                            eprintln!("Status: Network unavailable; waiting for active interface/default route...");
+                        }
+                    }
+                    Some(SupervisorEvent::MonitorStarted { interface, address, gateway, subnet }) => {
+                        if !quiet {
+                            eprintln!("Status: Monitoring active on {interface} ({address}, subnet {subnet}, gateway {gateway})");
+                        }
+                    }
+                    Some(SupervisorEvent::NetworkChanged { old_interface, new_interface, gateway }) => {
+                        if !quiet {
+                            eprintln!("Status: Network changed ({old_interface} -> {new_interface}, gateway {gateway}); restarted monitor");
+                        }
+                    }
+                    Some(SupervisorEvent::NetworkDisconnected) => {
+                        if !quiet {
+                            eprintln!("Status: Network disconnected; pausing monitor until connection recovers");
+                        }
+                    }
+                    Some(SupervisorEvent::MonitorCompleted) => {
+                        let _ = shutdown_tx.send(true);
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            ev_res = event_rx.recv() => {
+                match ev_res {
+                    Ok(ev) => {
+                        let mut out = io::stdout().lock();
+                        if let Err(e) = render_monitor_event(&mut out, output, ev) {
+                            return Err(CliError::Runtime(format!("Failed to write monitor event: {e}")));
+                        }
+                        let _ = out.flush();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        eprintln!("WARN: Monitor display lagged; skipped {skipped} event(s)");
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+
+    // Drain any buffered events emitted right before completion/shutdown.
+    while let Ok(ev) = event_rx.try_recv() {
+        let mut out = io::stdout().lock();
+        let _ = render_monitor_event(&mut out, output, ev);
+    }
+
+    let _ = supervisor_handle.await;
+    if output == OutputFormat::Text && !quiet {
+        println!("Monitor terminated.");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use clap::CommandFactory;
     use ipnet::IpNet;
-    use scanner::interface::{NetworkContext, NetworkInterface};
+    use monitor::ScanDiagnostics;
+    use scanner::correlation::CorrelationEngine;
+    use scanner::device::{Device, DeviceStatus};
+    use scanner::interface::{InterfaceState, NetworkContext, NetworkInterface, ScannerError};
     use scanner::observation::{DiscoverySource, Observation};
-    use std::net::Ipv4Addr;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::path::PathBuf;
+    use std::time::SystemTime;
     use tempfile::TempDir;
+
+    struct MockNetProvider(Option<NetworkContext>);
+
+    impl NetworkContextProvider for MockNetProvider {
+        fn current_context(&self) -> Result<NetworkContext, ScannerError> {
+            self.0.clone().ok_or(ScannerError::NoActiveInterface)
+        }
+    }
+
+    struct MockScanSource {
+        observations: Vec<Observation>,
+        ctx: NetworkContext,
+        failed_methods: Vec<String>,
+    }
+
+    #[async_trait]
+    impl ScanSource for MockScanSource {
+        async fn scan(&self) -> Result<(Vec<Device>, ScanDiagnostics), String> {
+            let correlated = CorrelationEngine::correlate(
+                self.observations.clone(),
+                Some(self.ctx.interface.name.clone()),
+            );
+            let remote: Vec<Device> = correlated
+                .into_iter()
+                .filter(|d| !self.ctx.is_local_device(d))
+                .collect();
+            let fp = fingerprint::FingerprintEngine::new()
+                .with_oui_db(Default::default())
+                .with_resolver(|_| None);
+            let enriched = fp.fingerprint_devices(remote).await;
+            Ok((
+                enriched,
+                ScanDiagnostics {
+                    failed_methods: self.failed_methods.clone(),
+                },
+            ))
+        }
+    }
+
+    fn sample_context() -> NetworkContext {
+        let address = IpNet::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 18)), 24).unwrap();
+        NetworkContext {
+            interface: NetworkInterface {
+                name: "wlan0".to_string(),
+                index: Some(2),
+                mac: Some("90:0F:0C:1C:D0:7B".to_string()),
+                ipv4: vec![address],
+                ipv6: Vec::new(),
+                state: InterfaceState::Up,
+            },
+            address,
+            gateway: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            network: address.trunc(),
+        }
+    }
+
+    #[test]
+    fn test_cli_help_and_required_subcommands() {
+        let mut cmd = Cli::command();
+        let help_text = cmd.render_help().to_string();
+        for sub in [
+            "interfaces",
+            "network",
+            "scan",
+            "topology",
+            "devices",
+            "monitor",
+            "events",
+            "export",
+            "serve",
+        ] {
+            assert!(
+                help_text.contains(sub),
+                "Expected subcommand '{sub}' in --help output"
+            );
+        }
+    }
+
+    #[test]
+    fn test_cli_argument_validation() {
+        // Invalid values rejected by Clap
+        assert!(Cli::try_parse_from(["wifi-map", "devices", "--limit", "0"]).is_err());
+        assert!(Cli::try_parse_from(["wifi-map", "devices", "--limit", "201"]).is_err());
+        assert!(Cli::try_parse_from(["wifi-map", "devices", "--status", "bogus"]).is_err());
+        assert!(Cli::try_parse_from(["wifi-map", "monitor", "--interval-secs", "0"]).is_err());
+        assert!(Cli::try_parse_from(["wifi-map", "monitor", "--missed-threshold", "0"]).is_err());
+        assert!(Cli::try_parse_from(["wifi-map", "monitor", "--max-scans", "0"]).is_err());
+        assert!(Cli::try_parse_from(["wifi-map", "events", "--limit", "0"]).is_err());
+        assert!(Cli::try_parse_from(["wifi-map", "export", "--format", "xml"]).is_err());
+        assert!(Cli::try_parse_from(["wifi-map", "--quiet", "--verbose", "devices"]).is_err());
+
+        // Custom validation helpers
+        assert!(validate_device_id("").is_err());
+        assert!(validate_device_id("bad$id").is_err());
+        assert!(validate_device_id("mac:aa:bb:cc:dd:ee:ff").is_ok());
+        assert!(validate_search_query("   ").is_err());
+        assert_eq!(validate_search_query("  nas ").unwrap(), "nas");
+    }
 
     #[test]
     fn test_serve_cli_defaults_to_loopback_8080() {
@@ -749,13 +780,12 @@ mod tests {
             Commands::Serve {
                 bind,
                 port,
-                interval_secs,
-                missed_threshold,
+                monitor,
             } => {
                 assert_eq!(bind, IpAddr::V4(Ipv4Addr::LOCALHOST));
                 assert_eq!(port, 8080);
-                assert_eq!(interval_secs, 5);
-                assert_eq!(missed_threshold, 3);
+                assert_eq!(monitor.interval_secs, 5);
+                assert_eq!(monitor.missed_threshold, 3);
             }
             _ => panic!("Expected Serve command"),
         }
@@ -784,58 +814,152 @@ mod tests {
             Commands::Serve {
                 bind,
                 port,
-                interval_secs,
-                missed_threshold,
+                monitor,
             } => {
                 assert_eq!(bind, IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)));
                 assert_eq!(port, 9090);
-                assert_eq!(interval_secs, 10);
-                assert_eq!(missed_threshold, 4);
+                assert_eq!(monitor.interval_secs, 10);
+                assert_eq!(monitor.missed_threshold, 4);
             }
             _ => panic!("Expected Serve command"),
         }
     }
 
-    #[tokio::test]
-    async fn test_cli_scan_pipeline_excludes_local_interface_before_persistence() {
-        let address = IpNet::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 18)), 24).unwrap();
-        let ctx = NetworkContext {
-            interface: NetworkInterface {
-                name: "wlan0".to_string(),
-                index: Some(2),
-                mac: Some("90:0F:0C:1C:D0:7B".to_string()),
-                ipv4: vec![address],
-                ipv6: Vec::new(),
-                state: InterfaceState::Up,
-            },
-            address,
-            gateway: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
-            network: address.trunc(),
-        };
+    #[test]
+    fn test_devices_empty_and_populated_with_filters_and_clean_json() {
+        let dir = TempDir::new().unwrap();
+        let db_path = dir.path().join("devices.db");
 
+        // Empty DB produces valid JSON with empty devices array and clean stdout
+        let _ = DeviceStore::open(&db_path).unwrap();
+        let empty_resp = query_persisted_devices(&db_path, None, None, 50, 0).unwrap();
+        let mut buf = Vec::new();
+        render_devices(&mut buf, OutputFormat::Json, false, &empty_resp).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(parsed["devices"].as_array().unwrap().len(), 0);
+        assert_eq!(parsed["pagination"]["total"], 0);
+
+        // Seed devices
+        {
+            let mut store = DeviceStore::open(&db_path).unwrap();
+            let ts = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let mut d1 = Device::new(
+                "mac:aa:bb:cc:00:00:01".to_string(),
+                Some("wlan0".into()),
+                ts,
+            );
+            d1.add_ip(Ipv4Addr::new(10, 0, 0, 10));
+            d1.add_mac("aa:bb:cc:00:00:01".to_string());
+            d1.vendor = Some("Synology".to_string());
+            d1.hostnames.insert("nas.local".to_string());
+            d1.status = DeviceStatus::Online;
+
+            let mut d2 = Device::new(
+                "mac:aa:bb:cc:00:00:02".to_string(),
+                Some("wlan0".into()),
+                ts,
+            );
+            d2.add_ip(Ipv4Addr::new(10, 0, 0, 20));
+            d2.add_mac("aa:bb:cc:00:00:02".to_string());
+            d2.status = DeviceStatus::Unknown;
+
+            store.upsert_device_record(&d1).unwrap();
+            store.upsert_device_record(&d2).unwrap();
+        }
+
+        let online = query_persisted_devices(&db_path, Some("online"), None, 50, 0).unwrap();
+        assert_eq!(online.pagination.total, 1);
+        assert_eq!(online.devices[0].id, "mac:aa:bb:cc:00:00:01");
+
+        let searched = query_persisted_devices(&db_path, None, Some("nas.local"), 50, 0).unwrap();
+        assert_eq!(searched.pagination.total, 1);
+        assert_eq!(searched.devices[0].vendor.as_deref(), Some("Synology"));
+
+        let mut json_buf = Vec::new();
+        render_devices(&mut json_buf, OutputFormat::Json, false, &searched).unwrap();
+        let json_val: serde_json::Value = serde_json::from_slice(&json_buf).unwrap();
+        assert_eq!(json_val["devices"][0]["addresses"][0]["ip"], "10.0.0.10");
+    }
+
+    #[test]
+    fn test_export_json_structure_overwrite_protection_and_error_exit_codes() {
+        let dir = TempDir::new().unwrap();
+        let missing_db = dir.path().join("does_not_exist.db");
+        let ctx = sample_context();
+
+        // Missing DB fails with Database exit code (3)
+        let missing_err =
+            build_persisted_topology(&missing_db, &MockNetProvider(Some(ctx.clone()))).unwrap_err();
+        assert_eq!(missing_err.exit_code(), 3);
+
+        // Seed real DB
+        let db_path = dir.path().join("topo.db");
+        {
+            let mut store = DeviceStore::open(&db_path).unwrap();
+            let ts = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let mut gw = Device::new(
+                "mac:00:11:22:33:44:55".to_string(),
+                Some("wlan0".into()),
+                ts,
+            );
+            gw.add_ip(Ipv4Addr::new(10, 0, 0, 1));
+            gw.add_mac("00:11:22:33:44:55".to_string());
+            gw.status = DeviceStatus::Online;
+            store.upsert_device_record(&gw).unwrap();
+        }
+
+        let topo = build_persisted_topology(&db_path, &MockNetProvider(Some(ctx))).unwrap();
+        assert_eq!(topo.node_count, 2);
+        assert_eq!(topo.edge_count, 2);
+
+        // Export to new file succeeds and contains nodes, edges, confidence, evidence
+        let export_path = dir.path().join("topology.json");
+        write_topology_export_file(&topo, &export_path, false).unwrap();
+
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&export_path).unwrap()).unwrap();
+        assert!(written["nodes"]["interface:wlan0"].is_object());
+        assert!(written["nodes"]["mac:00:11:22:33:44:55"].is_object());
+        let edge = &written["edges"]["interface:wlan0->mac:00:11:22:33:44:55:defaultgateway"];
+        assert_eq!(edge["confidence"]["value"], 1.0);
+        assert!(edge["evidence"].as_array().unwrap().len() == 1);
+
+        // Refuses overwrite when --force is false
+        let overwrite_err = write_topology_export_file(&topo, &export_path, false).unwrap_err();
+        assert_eq!(overwrite_err.exit_code(), 5);
+        assert!(overwrite_err.to_string().contains("--force"));
+
+        // Allows overwrite when --force is true
+        write_topology_export_file(&topo, &export_path, true).unwrap();
+
+        // Invalid parent directory fails cleanly with Export exit code (5)
+        let bad_out = dir.path().join("nonexistent_dir/topology.json");
+        let path_err = write_topology_export_file(&topo, &bad_out, false).unwrap_err();
+        assert_eq!(path_err.exit_code(), 5);
+    }
+
+    #[tokio::test]
+    async fn test_cli_scan_excludes_local_interface_emits_clean_json_and_handles_degraded_probes() {
+        let ctx = sample_context();
         let observations = vec![
-            // Local interface IP-only observation (e.g. kernel loopback reply)
             Observation::new(
                 DiscoverySource::Icmp,
                 Ipv4Addr::new(10, 0, 0, 18),
                 None,
                 None,
             ),
-            // Local interface MAC observation
             Observation::new(
                 DiscoverySource::Arp,
                 Ipv4Addr::new(10, 0, 0, 18),
                 Some("90:0F:0C:1C:D0:7B".to_string()),
                 None,
             ),
-            // Legitimate remote IP-only device
             Observation::new(
                 DiscoverySource::Icmp,
                 Ipv4Addr::new(10, 0, 0, 42),
                 None,
                 None,
             ),
-            // Legitimate remote MAC-identified gateway
             Observation::new(
                 DiscoverySource::NeighborTable,
                 Ipv4Addr::new(10, 0, 0, 1),
@@ -844,23 +968,31 @@ mod tests {
             ),
         ];
 
-        let remote_devices = correlate_remote_devices(&ctx, observations);
-        let fp = fingerprint::FingerprintEngine::new()
-            .with_oui_db(Default::default())
-            .with_resolver(|_| None);
-        let final_devices = fp.fingerprint_devices(remote_devices).await;
+        let mock_source = MockScanSource {
+            observations,
+            ctx: ctx.clone(),
+            failed_methods: vec!["Permission denied (are you root?)".to_string()],
+        };
 
         let dir = TempDir::new().unwrap();
         let db_path = dir.path().join("cli_scan.db");
-        let (ok_count, err_count) = persist_scan_devices(&final_devices, &db_path).unwrap();
-        assert_eq!(ok_count, 2);
-        assert_eq!(err_count, 0);
+        let output = execute_scan(&ctx, &mock_source, &db_path).await.unwrap();
 
+        assert_eq!(output.devices_discovered, 2);
+        assert_eq!(output.persisted, 2);
+        assert!(output.degraded);
+        assert_eq!(output.failed_methods[0].code, "permission_denied");
+
+        // Verify JSON stdout is clean and valid
+        let mut json_stdout = Vec::new();
+        write_json(&output, &mut json_stdout).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&json_stdout).unwrap();
+        assert_eq!(parsed["devices_discovered"], 2);
+        assert_eq!(parsed["failed_methods"][0]["code"], "permission_denied");
+
+        // Verify SQLite excluded local interface while keeping remote IP-only and MAC identities
         let store = DeviceStore::open(&db_path).unwrap();
-        let persisted = store.list_devices().unwrap();
-        assert_eq!(persisted.len(), 2);
-
-        // Local machine must NOT be persisted as IP-only or MAC device
+        assert_eq!(store.list_devices().unwrap().len(), 2);
         assert!(matches!(
             store.get_device("ip:10.0.0.18"),
             Err(DbError::NotFound(_))
@@ -869,9 +1001,57 @@ mod tests {
             store.get_device("mac:90:0f:0c:1c:d0:7b"),
             Err(DbError::NotFound(_))
         ));
-
-        // Remote IP-only and remote MAC devices MUST preserve Phase 3 identities
         assert!(store.get_device("ip:10.0.0.42").is_ok());
         assert!(store.get_device("mac:00:11:22:33:44:55").is_ok());
+    }
+
+    #[test]
+    fn test_interfaces_and_events_json_output_validity() {
+        let ifaces = vec![
+            NetworkInterface {
+                name: "lo".to_string(),
+                index: Some(1),
+                mac: None,
+                ipv4: vec![],
+                ipv6: vec![],
+                state: InterfaceState::Up,
+            },
+            NetworkInterface {
+                name: "wlan0".to_string(),
+                index: Some(3),
+                mac: Some("90:0F:0C:1C:D0:7B".to_string()),
+                ipv4: vec![IpNet::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 18)), 24).unwrap()],
+                ipv6: vec![],
+                state: InterfaceState::Up,
+            },
+        ];
+        let active = ("wlan0".to_string(), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)));
+
+        let mut iface_json = Vec::new();
+        render_interfaces(
+            &mut iface_json,
+            OutputFormat::Json,
+            false,
+            &ifaces,
+            Some(&active),
+        )
+        .unwrap();
+        let iface_val: serde_json::Value = serde_json::from_slice(&iface_json).unwrap();
+        assert_eq!(iface_val["active_interface"], "wlan0");
+        assert_eq!(iface_val["interfaces"][0]["active"], false);
+        assert_eq!(iface_val["interfaces"][1]["active"], true);
+
+        // Also check monitor NDJSON output is valid JSON per line
+        let ev = monitor::MonitoringEvent::new(
+            "mac:aa:bb:cc:dd:ee:ff",
+            monitor::MonitoringEventType::DeviceFirstObserved,
+            1_700_000_000_000,
+            serde_json::json!({"vendor": "Acme"}),
+        );
+        let mut mon_json = Vec::new();
+        render_monitor_event(&mut mon_json, OutputFormat::Json, ev).unwrap();
+        let mon_val: serde_json::Value = serde_json::from_slice(&mon_json).unwrap();
+        assert_eq!(mon_val["event_type"], "device_first_observed");
+        assert_eq!(mon_val["device_id"], "mac:aa:bb:cc:dd:ee:ff");
     }
 }

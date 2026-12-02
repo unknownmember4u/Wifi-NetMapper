@@ -422,7 +422,7 @@ async fn trigger_scan(
     }))
 }
 
-fn sanitize_scan_failure(raw: &str) -> ScanMethodFailure {
+pub fn sanitize_scan_failure(raw: &str) -> ScanMethodFailure {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("permission denied") {
         ScanMethodFailure {

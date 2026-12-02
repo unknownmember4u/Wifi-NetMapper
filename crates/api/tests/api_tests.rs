@@ -990,6 +990,7 @@ async fn test_supervisor_starts_on_network_recovery_switches_interfaces_and_avoi
         context_poll_interval: Duration::from_millis(15),
         scan_timeout: Duration::from_secs(2),
         event_channel_capacity: 32,
+        ..MonitorSupervisorConfig::default()
     };
     let sup_handle = spawn_monitor_supervisor(state, supervisor_cfg);
 

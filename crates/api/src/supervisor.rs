@@ -10,6 +10,25 @@ use std::time::Duration;
 use tokio::sync::{Mutex, mpsc, watch};
 use tokio::task::JoinHandle;
 
+/// Lifecycle transitions emitted by the monitor supervisor for CLI/runtime observers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SupervisorEvent {
+    WaitingForNetwork,
+    MonitorStarted {
+        interface: String,
+        address: String,
+        gateway: String,
+        subnet: String,
+    },
+    NetworkChanged {
+        old_interface: String,
+        new_interface: String,
+        gateway: String,
+    },
+    NetworkDisconnected,
+    MonitorCompleted,
+}
+
 /// Configuration for the resilient `LiveMonitor` lifecycle supervisor.
 #[derive(Debug, Clone)]
 pub struct MonitorSupervisorConfig {
@@ -17,6 +36,8 @@ pub struct MonitorSupervisorConfig {
     pub context_poll_interval: Duration,
     pub scan_timeout: Duration,
     pub event_channel_capacity: usize,
+    pub max_scans: Option<usize>,
+    pub status_tx: Option<mpsc::Sender<SupervisorEvent>>,
 }
 
 impl Default for MonitorSupervisorConfig {
@@ -26,6 +47,8 @@ impl Default for MonitorSupervisorConfig {
             context_poll_interval: Duration::from_secs(2),
             scan_timeout: DEFAULT_SCAN_TIMEOUT,
             event_channel_capacity: 128,
+            max_scans: None,
+            status_tx: None,
         }
     }
 }
@@ -80,6 +103,11 @@ impl ActiveMonitor {
         let _ = self.monitor_handle.await;
         let _ = self.bridge_handle.await;
     }
+
+    async fn finish(self) {
+        let _ = self.monitor_handle.await;
+        let _ = self.bridge_handle.await;
+    }
 }
 
 fn spawn_active_monitor(
@@ -103,9 +131,13 @@ fn spawn_active_monitor(
     let (mpsc_tx, mpsc_rx) = mpsc::channel::<MonitoringEvent>(config.event_channel_capacity.max(1));
     let bridge_handle = spawn_event_bridge(mpsc_rx, state.event_tx.clone());
     let (child_shutdown_tx, child_shutdown_rx) = watch::channel(false);
+    let max_scans = config.max_scans;
 
     let monitor_handle = tokio::spawn(async move {
-        if let Err(e) = live_monitor.run(mpsc_tx, child_shutdown_rx, None).await {
+        if let Err(e) = live_monitor
+            .run(mpsc_tx, child_shutdown_rx, max_scans)
+            .await
+        {
             tracing::warn!("Live monitor exited with error: {}", e);
         }
     });
@@ -115,6 +147,12 @@ fn spawn_active_monitor(
         child_shutdown_tx,
         monitor_handle,
         bridge_handle,
+    }
+}
+
+async fn emit_status(tx: &Option<mpsc::Sender<SupervisorEvent>>, ev: SupervisorEvent) {
+    if let Some(sender) = tx {
+        let _ = sender.send(ev).await;
     }
 }
 
@@ -128,6 +166,7 @@ pub fn spawn_monitor_supervisor(
     tokio::spawn(async move {
         let mut shutdown_rx = state.shutdown_rx.clone();
         let mut active_monitor: Option<ActiveMonitor> = None;
+        let mut waiting_notified = false;
 
         loop {
             if *shutdown_rx.borrow() {
@@ -139,12 +178,18 @@ pub fn spawn_monitor_supervisor(
 
             match ctx_res {
                 Ok(Ok(ctx)) => {
+                    waiting_notified = false;
                     let fp = NetworkFingerprint::from(&ctx);
                     let need_spawn = match active_monitor.take() {
                         Some(active) => {
                             if active.fingerprint == fp && !active.monitor_handle.is_finished() {
                                 active_monitor = Some(active);
                                 false
+                            } else if active.fingerprint == fp && config.max_scans.is_some() {
+                                active.finish().await;
+                                emit_status(&config.status_tx, SupervisorEvent::MonitorCompleted)
+                                    .await;
+                                break;
                             } else {
                                 if active.fingerprint != fp {
                                     tracing::info!(
@@ -153,6 +198,18 @@ pub fn spawn_monitor_supervisor(
                                         new_gateway = %fp.gateway,
                                         "Active network context changed; restarting live monitor"
                                     );
+                                    emit_status(
+                                        &config.status_tx,
+                                        SupervisorEvent::NetworkChanged {
+                                            old_interface: active
+                                                .fingerprint
+                                                .interface_name
+                                                .clone(),
+                                            new_interface: fp.interface_name.clone(),
+                                            gateway: fp.gateway.to_string(),
+                                        },
+                                    )
+                                    .await;
                                 } else {
                                     tracing::warn!(
                                         iface = %fp.interface_name,
@@ -178,6 +235,16 @@ pub fn spawn_monitor_supervisor(
                             "Starting live monitor on active network context"
                         );
                         active_monitor = Some(spawn_active_monitor(&state, &ctx, &config));
+                        emit_status(
+                            &config.status_tx,
+                            SupervisorEvent::MonitorStarted {
+                                interface: ctx.interface.name.clone(),
+                                address: ctx.address.to_string(),
+                                gateway: ctx.gateway.to_string(),
+                                subnet: ctx.network.to_string(),
+                            },
+                        )
+                        .await;
                     }
                 }
                 Ok(Err(e)) => {
@@ -187,6 +254,11 @@ pub fn spawn_monitor_supervisor(
                             "Active network context became unavailable; stopping live monitor"
                         );
                         active.stop().await;
+                        emit_status(&config.status_tx, SupervisorEvent::NetworkDisconnected).await;
+                        waiting_notified = true;
+                    } else if !waiting_notified {
+                        emit_status(&config.status_tx, SupervisorEvent::WaitingForNetwork).await;
+                        waiting_notified = true;
                     }
                 }
                 Err(e) => {

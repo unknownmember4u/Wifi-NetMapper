@@ -274,6 +274,68 @@ impl DeviceStore {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::Sqlite)
     }
 
+    /// Query persisted devices with optional status filter, case-insensitive text search
+    /// (matching device ID, vendor, hostnames, IP, or MAC), and pagination.
+    /// Returns `(matching_rows, total_matching_count)`.
+    pub fn query_devices(
+        &self,
+        status: Option<&str>,
+        search: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> DbResult<(Vec<DeviceRow>, usize)> {
+        let status_norm = status.map(|s| s.trim().to_ascii_lowercase());
+        let search_pat = search
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", escape_like(&s.to_ascii_lowercase())));
+
+        let where_clause = "WHERE (?1 IS NULL OR LOWER(d.status) = ?1)
+               AND (?2 IS NULL OR (
+                   LOWER(d.id) LIKE ?2 ESCAPE '\\'
+                   OR LOWER(COALESCE(d.vendor, '')) LIKE ?2 ESCAPE '\\'
+                   OR LOWER(d.hostnames) LIKE ?2 ESCAPE '\\'
+                   OR EXISTS (
+                       SELECT 1 FROM addresses a
+                       WHERE a.device_id = d.id
+                         AND (
+                             LOWER(a.ip) LIKE ?2 ESCAPE '\\'
+                             OR LOWER(COALESCE(a.mac, '')) LIKE ?2 ESCAPE '\\'
+                         )
+                   )
+               ))";
+
+        let count_sql = format!("SELECT COUNT(*) FROM devices d {where_clause}");
+        let total_i64: i64 = self.conn.query_row(
+            &count_sql,
+            params![status_norm.as_deref(), search_pat.as_deref()],
+            |r| r.get(0),
+        )?;
+        let total = total_i64.max(0) as usize;
+
+        let list_sql = format!(
+            "SELECT d.id, d.vendor, d.hostnames, d.status, d.first_seen, d.last_seen
+             FROM devices d
+             {where_clause}
+             ORDER BY d.last_seen DESC, d.id ASC
+             LIMIT ?3 OFFSET ?4"
+        );
+        let mut stmt = self.conn.prepare(&list_sql)?;
+        let rows = stmt.query_map(
+            params![
+                status_norm.as_deref(),
+                search_pat.as_deref(),
+                limit as i64,
+                offset as i64
+            ],
+            Self::map_device_row,
+        )?;
+        let items = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(DbError::Sqlite)?;
+        Ok((items, total))
+    }
+
     fn map_device_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRow> {
         Ok(DeviceRow {
             id: r.get(0)?,
@@ -477,6 +539,20 @@ pub fn default_db_path() -> PathBuf {
         })
         .unwrap_or_else(|| PathBuf::from(".local/share"));
     base.join("wifi-netmapper").join("devices.db")
+}
+
+fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1151,5 +1227,64 @@ mod tests {
         );
         assert!(loaded[0].mac_addresses.contains("aa:bb:cc:dd:ee:01"));
         assert!(loaded[0].hostnames.contains("nas.local"));
+    }
+
+    // 30. Query devices with status filter, text search, and pagination
+    #[test]
+    fn test_30_query_devices_filter_search_and_pagination() {
+        let mut store = DeviceStore::open_in_memory().unwrap();
+        let ts1 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let ts2 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_010);
+        let ts3 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_020);
+
+        let mut d1 = Device::new("mac:aa:bb:cc:00:00:01".to_string(), None, ts1);
+        d1.add_ip(Ipv4Addr::new(10, 0, 0, 10));
+        d1.add_mac("aa:bb:cc:00:00:01".to_string());
+        d1.vendor = Some("Synology".to_string());
+        d1.hostnames.insert("nas.local".to_string());
+        d1.status = DeviceStatus::Online;
+
+        let mut d2 = Device::new("mac:aa:bb:cc:00:00:02".to_string(), None, ts2);
+        d2.add_ip(Ipv4Addr::new(10, 0, 0, 20));
+        d2.add_mac("aa:bb:cc:00:00:02".to_string());
+        d2.vendor = Some("Apple".to_string());
+        d2.hostnames.insert("macbook.local".to_string());
+        d2.status = DeviceStatus::Unknown;
+
+        let mut d3 = Device::new("ip:10.0.0.99".to_string(), None, ts3);
+        d3.add_ip(Ipv4Addr::new(10, 0, 0, 99));
+        d3.status = DeviceStatus::Online;
+
+        store.upsert_device_record(&d1).unwrap();
+        store.upsert_device_record(&d2).unwrap();
+        store.upsert_device_record(&d3).unwrap();
+
+        // Filter by status
+        let (online, online_total) = store.query_devices(Some("online"), None, 10, 0).unwrap();
+        assert_eq!(online_total, 2);
+        assert_eq!(online.len(), 2);
+
+        let (unknown, unknown_total) = store.query_devices(Some("unknown"), None, 10, 0).unwrap();
+        assert_eq!(unknown_total, 1);
+        assert_eq!(unknown[0].id, "mac:aa:bb:cc:00:00:02");
+
+        // Search by vendor, hostname, IP, MAC, and ID
+        let (by_vendor, _) = store.query_devices(None, Some("synology"), 10, 0).unwrap();
+        assert_eq!(by_vendor.len(), 1);
+        assert_eq!(by_vendor[0].id, "mac:aa:bb:cc:00:00:01");
+
+        let (by_host, _) = store.query_devices(None, Some("macbook"), 10, 0).unwrap();
+        assert_eq!(by_host.len(), 1);
+        assert_eq!(by_host[0].id, "mac:aa:bb:cc:00:00:02");
+
+        let (by_ip, _) = store.query_devices(None, Some("10.0.0.99"), 10, 0).unwrap();
+        assert_eq!(by_ip.len(), 1);
+        assert_eq!(by_ip[0].id, "ip:10.0.0.99");
+
+        // Combined status + pagination
+        let (paged, paged_total) = store.query_devices(Some("online"), None, 1, 1).unwrap();
+        assert_eq!(paged_total, 2);
+        assert_eq!(paged.len(), 1);
+        assert_eq!(paged[0].id, "mac:aa:bb:cc:00:00:01");
     }
 }

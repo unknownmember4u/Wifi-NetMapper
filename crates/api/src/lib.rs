@@ -11,13 +11,13 @@ pub use models::{
     EventsListResponse, HealthResponse, InterfaceSummary, NetworkResponse, PaginationMeta,
     ScanMethodFailure, ScanResponse, TopologyResponse, WsEventMessage,
 };
-pub use routes::build_router;
+pub use routes::{build_router, sanitize_scan_failure};
 pub use state::{
     ApiConfig, AppState, CoordinatedScanSource, DEFAULT_BIND_ADDR, DEFAULT_BROADCAST_CAPACITY,
     DEFAULT_LIMIT, DEFAULT_PORT, DEFAULT_SCAN_TIMEOUT, DefaultScanRunner, MAX_LIMIT,
     NetworkContextProvider, ScanRunner, SystemNetworkContextProvider, spawn_event_bridge,
 };
-pub use supervisor::{MonitorSupervisorConfig, spawn_monitor_supervisor};
+pub use supervisor::{MonitorSupervisorConfig, SupervisorEvent, spawn_monitor_supervisor};
 
 use std::io::ErrorKind;
 use std::net::SocketAddr;
