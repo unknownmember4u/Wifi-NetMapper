@@ -26,6 +26,13 @@ pub struct InterfaceEntryOutput {
 }
 
 #[derive(Debug, Serialize)]
+pub struct ScanServiceSummary {
+    pub protocol: String,
+    pub port: u16,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct ScanDeviceSummary {
     pub id: String,
     pub status: String,
@@ -34,6 +41,7 @@ pub struct ScanDeviceSummary {
     pub ip_addresses: Vec<String>,
     pub mac_addresses: Vec<String>,
     pub interface: Option<String>,
+    pub services: Vec<ScanServiceSummary>,
 }
 
 impl From<&Device> for ScanDeviceSummary {
@@ -52,6 +60,15 @@ impl From<&Device> for ScanDeviceSummary {
             ip_addresses: dev.ip_addresses.iter().map(ToString::to_string).collect(),
             mac_addresses: dev.mac_addresses.iter().cloned().collect(),
             interface: dev.interface.clone(),
+            services: dev
+                .services
+                .iter()
+                .map(|s| ScanServiceSummary {
+                    protocol: s.protocol.clone(),
+                    port: s.port,
+                    name: s.name.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -195,6 +212,20 @@ pub fn render_network<W: Write>(
     writeln!(out, "Address   : {}", resp.address)?;
     writeln!(out, "Gateway   : {}", resp.gateway)?;
     writeln!(out, "Subnet    : {}", resp.subnet)?;
+    if let Some(w) = &resp.wireless {
+        if let Some(ssid) = &w.ssid {
+            writeln!(out, "Wi-Fi SSID: {ssid}")?;
+        }
+        if let Some(bssid) = &w.bssid {
+            writeln!(out, "Wi-Fi BSSID: {bssid}")?;
+        }
+        if let Some(sig) = w.signal_dbm {
+            writeln!(out, "Signal    : {sig} dBm")?;
+        }
+        if let Some(freq) = w.frequency_mhz {
+            writeln!(out, "Frequency : {freq} MHz")?;
+        }
+    }
     Ok(())
 }
 

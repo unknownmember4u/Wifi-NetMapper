@@ -5,15 +5,17 @@ Local-first Linux Wi-Fi/LAN network discovery, device fingerprinting, SQLite his
 ## Architecture
 
 - **Platform:** Linux
-- **Stack:** Rust · Tokio · SQLite (`rusqlite` bundled) · Axum
-- **Workspace crates:**
-  - `scanner` — Linux interface/route detection, ARP/ICMP/neighbor discovery, Phase 3 identity correlation
-  - `fingerprint` — OUI vendor lookup (`data/oui.json`) and bounded reverse DNS resolution
-  - `database` — SQLite persistence (`devices`, `addresses`, `events`, `services`)
+- **Stack:** Rust · Tokio · SQLite (`rusqlite` bundled WAL) · Axum · React · TypeScript · React Flow
+- **Workspace crates & frontend:**
+  - `scanner` — Linux interface/route detection, ARP/ICMP/neighbor discovery, Wi-Fi link telemetry (`/proc/net/wireless`, `iw`, `nmcli`), Phase 3 identity correlation
+  - `fingerprint` — Embedded IEEE OUI vendor lookup (`data/oui.json`, override via `WIFI_NETMAPPER_OUI_PATH`) and bounded reverse DNS resolution
+  - `discovery` — mDNS/DNS-SD discovery, bounded common TCP service probing, and local DHCP lease hostname lookup
+  - `database` — SQLite WAL persistence (`devices`, `addresses`, `events`, `services`)
   - `topology` — Evidence-backed deterministic topology graph engine
   - `monitor` — Snapshot diffing and `LiveMonitor` event engine
-  - `api` — Loopback-first Axum REST API, WebSocket event stream, and monitor lifecycle supervisor
+  - `api` — Loopback-first Axum REST API, WebSocket event stream, monitor lifecycle supervisor, and optional static SPA serving
   - `daemon` — `wifi-map` CLI binary
+  - `web/` — React + Vite + TanStack Query + React Flow interactive topology web dashboard
 
 ## Build & Installation
 
@@ -146,6 +148,29 @@ Available HTTP / WebSocket endpoints (both `/api/*` and `/api/v1/*` routes are s
 - `GET /api/topology` (`/api/v1/topology`)
 - `POST /api/scan` (`/api/v1/scan`) — single-scan concurrency guard (`409 Conflict` if a scan is already running) and bounded timeout
 - `WS /ws` (`/api/v1/ws/events`) — live `MonitoringEvent` stream over a bounded broadcast channel
+
+## Web Dashboard & Interactive Topology (`web/`)
+
+Build the React frontend once to have `wifi-map serve` serve the UI directly on `http://127.0.0.1:8080/` (looks for `./web/dist` or `$WIFI_NETMAPPER_WEB_DIR`):
+
+```bash
+npm --prefix web install
+npm --prefix web run build
+cargo run -p daemon -- serve
+```
+
+For hot-reload development (`http://127.0.0.1:5173/`, proxying `/api` and `/ws` to `127.0.0.1:8080`):
+
+```bash
+npm --prefix web run dev
+```
+
+Run frontend checks:
+
+```bash
+npm --prefix web run typecheck
+npm --prefix web test
+```
 
 ## JSON Output Examples
 

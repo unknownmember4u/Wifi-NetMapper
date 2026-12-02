@@ -134,8 +134,53 @@ pub fn parse_iw_link(output: &str) -> Option<WirelessInfo> {
     }
 }
 
+/// Split a single `nmcli -t` terse line respecting backslash-escaped `:` (`\:`) and `\\`.
+fn split_nmcli_terse_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut current = String::new();
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                current.push(next);
+            }
+        } else if c == ':' {
+            fields.push(std::mem::take(&mut current));
+        } else {
+            current.push(c);
+        }
+    }
+    fields.push(current);
+    fields
+}
+
+/// Parse `nmcli -t -f IN-USE,BSSID,SSID,FREQ,RATE dev wifi list --rescan no ifname <iface>` output.
+pub fn parse_nmcli_wifi_list(output: &str) -> Option<WirelessInfo> {
+    for line in output.lines() {
+        let fields = split_nmcli_terse_fields(line.trim());
+        if fields.len() >= 5 && fields[0] == "*" {
+            let bssid = (!fields[1].is_empty()).then(|| fields[1].clone());
+            let ssid = (!fields[2].is_empty() && fields[2] != "--").then(|| fields[2].clone());
+            let frequency_mhz = fields[3]
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<u32>().ok());
+            let tx_bitrate = (!fields[4].is_empty()).then(|| fields[4].clone());
+            return Some(WirelessInfo {
+                ssid,
+                bssid,
+                frequency_mhz,
+                signal_dbm: None,
+                link_quality: None,
+                tx_bitrate,
+            });
+        }
+    }
+    None
+}
+
 /// Best-effort read of Wi-Fi link telemetry for `interface_name` from `/proc/net/wireless`
-/// (and `iw dev <iface> link` when available). Returns `None` on wired/non-wireless interfaces.
+/// (and `iw dev <iface> link` or `nmcli` when available). Returns `None` on wired/non-wireless interfaces.
 pub fn get_wireless_info(interface_name: &str) -> Option<WirelessInfo> {
     let proc_metrics = fs::read_to_string("/proc/net/wireless")
         .ok()
@@ -149,13 +194,35 @@ pub fn get_wireless_info(interface_name: &str) -> Option<WirelessInfo> {
         .and_then(|out| String::from_utf8(out.stdout).ok())
         .and_then(|txt| parse_iw_link(&txt));
 
-    match (proc_metrics, iw_info) {
-        (Some((link_quality, proc_signal)), Some(mut iw)) => {
-            iw.link_quality = link_quality;
-            if iw.signal_dbm.is_none() {
-                iw.signal_dbm = proc_signal;
+    let link_details = iw_info.or_else(|| {
+        proc_metrics?;
+        std::process::Command::new("nmcli")
+            .args([
+                "-t",
+                "-f",
+                "IN-USE,BSSID,SSID,FREQ,RATE",
+                "dev",
+                "wifi",
+                "list",
+                "--rescan",
+                "no",
+                "ifname",
+                interface_name,
+            ])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok())
+            .and_then(|txt| parse_nmcli_wifi_list(&txt))
+    });
+
+    match (proc_metrics, link_details) {
+        (Some((link_quality, proc_signal)), Some(mut details)) => {
+            details.link_quality = link_quality;
+            if details.signal_dbm.is_none() {
+                details.signal_dbm = proc_signal;
             }
-            Some(iw)
+            Some(details)
         }
         (Some((link_quality, signal_dbm)), None) => Some(WirelessInfo {
             ssid: None,
@@ -165,7 +232,7 @@ pub fn get_wireless_info(interface_name: &str) -> Option<WirelessInfo> {
             link_quality,
             tx_bitrate: None,
         }),
-        (None, Some(iw)) => Some(iw),
+        (None, Some(details)) => Some(details),
         (None, None) => None,
     }
 }
@@ -537,5 +604,15 @@ Connected to 06:93:f1:67:9e:a1 (on wlp2s0)
             Some("866.7 MBit/s VHT-MCS 9 80MHz short GI VHT-NSS 2")
         );
         assert!(parse_iw_link("Not connected.").is_none());
+
+        let nmcli_sample = "\
+ :11\\:22\\:33\\:44\\:55\\:66:OtherNet:5180 MHz:540 Mbit/s
+*:06\\:93\\:F1\\:67\\:9E\\:A1:Home\\:WiFi:2412 MHz:1170 Mbit/s
+";
+        let nm = parse_nmcli_wifi_list(nmcli_sample).unwrap();
+        assert_eq!(nm.bssid.as_deref(), Some("06:93:F1:67:9E:A1"));
+        assert_eq!(nm.ssid.as_deref(), Some("Home:WiFi"));
+        assert_eq!(nm.frequency_mhz, Some(2412));
+        assert_eq!(nm.tx_bitrate.as_deref(), Some("1170 Mbit/s"));
     }
 }

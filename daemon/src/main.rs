@@ -434,7 +434,8 @@ fn query_persisted_devices(
         let addrs = store
             .list_addresses(&row.id)
             .map_err(|e| map_db_error("read device addresses", e))?;
-        devices.push(DeviceResponse::from_rows(row, addrs));
+        let svcs = store.list_services(&row.id).unwrap_or_default();
+        devices.push(DeviceResponse::from_rows_with_services(row, addrs, svcs));
     }
 
     Ok(DevicesListResponse {
