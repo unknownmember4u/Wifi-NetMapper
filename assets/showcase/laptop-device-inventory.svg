@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title description">
+  <title id="title">Wi-Fi NetMapper device inventory on a laptop</title>
+  <desc id="description">A graphite laptop displaying a searchable inventory of discovered network devices and their details.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#edf6f1"/>
+      <stop offset="1" stop-color="#dcece8"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#b9e8d7" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#b9e8d7" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="screen" x2="0" y2="1">
+      <stop stop-color="#101b2c"/>
+      <stop offset="1" stop-color="#0b1422"/>
+    </linearGradient>
+    <linearGradient id="body" x2="0" y2="1">
+      <stop stop-color="#d8dee8"/>
+      <stop offset=".35" stop-color="#aeb8c6"/>
+      <stop offset="1" stop-color="#8793a3"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feGaussianBlur stdDeviation="25"/>
+    </filter>
+  </defs>
+  <rect width="1600" height="1000" fill="url(#background)"/>
+  <circle cx="1260" cy="210" r="360" fill="url(#glow)"/>
+  <circle cx="300" cy="830" r="320" fill="url(#glow)" opacity=".55"/>
+  <ellipse cx="800" cy="862" rx="640" ry="42" fill="#263951" opacity=".18" filter="url(#shadow)"/>
+  <g>
+    <rect x="194" y="68" width="1212" height="744" rx="36" fill="#202a38"/>
+    <rect x="207" y="81" width="1186" height="718" rx="27" fill="#080d14"/>
+    <circle cx="800" cy="93" r="3" fill="#455366"/>
+    <rect x="224" y="108" width="1152" height="670" rx="9" fill="url(#screen)"/>
+    <rect x="224" y="108" width="1152" height="52" rx="9" fill="#111d2e"/>
+    <path d="M224 151h1152" stroke="#223149"/>
+    <circle cx="251" cy="134" r="11" fill="#36a9ff"/>
+    <path d="M245 134h12m-6-6v12" stroke="#071422" stroke-width="2" stroke-linecap="round"/>
+    <text x="271" y="139" fill="#eaf2ff" font-family="Inter,Arial,sans-serif" font-size="15" font-weight="700" letter-spacing=".8">WIFI NETMAPPER</text>
+    <text x="1224" y="138" fill="#95a7bf" font-family="Inter,Arial,sans-serif" font-size="12">LOCAL NETWORK</text>
+    <circle cx="1341" cy="134" r="5" fill="#47d7a3"/>
+    <rect x="224" y="160" width="190" height="618" fill="#0d1726"/>
+    <path d="M414 160v618" stroke="#243248"/>
+    <rect x="242" y="265" width="154" height="36" rx="8" fill="#182942"/>
+    <circle cx="261" cy="283" r="5" fill="#42a5ff"/>
+    <text x="276" y="288" fill="#eaf2ff" font-family="Inter,Arial,sans-serif" font-size="13" font-weight="600">Devices</text>
+    <text x="258" y="216" fill="#768aa5" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="1.2">WORKSPACE</text>
+    <text x="276" y="244" fill="#9aabc1" font-family="Inter,Arial,sans-serif" font-size="13">Overview</text>
+    <text x="276" y="336" fill="#9aabc1" font-family="Inter,Arial,sans-serif" font-size="13">Topology</text>
+    <text x="276" y="370" fill="#9aabc1" font-family="Inter,Arial,sans-serif" font-size="13">Activity</text>
+    <circle cx="258" cy="240" r="4" fill="#7386a0"/>
+    <circle cx="258" cy="332" r="4" fill="#7386a0"/>
+    <circle cx="258" cy="366" r="4" fill="#7386a0"/>
+    <path d="M242 728h154" stroke="#243248"/>
+    <circle cx="260" cy="751" r="12" fill="#263e5c"/>
+    <text x="260" y="755" text-anchor="middle" fill="#c4ddff" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700">W</text>
+    <text x="280" y="755" fill="#9aabc1" font-family="Inter,Arial,sans-serif" font-size="12">Local network</text>
+    <text x="446" y="207" fill="#f3f7ff" font-family="Inter,Arial,sans-serif" font-size="23" font-weight="700">Device inventory</text>
+    <text x="446" y="231" fill="#8da0b9" font-family="Inter,Arial,sans-serif" font-size="12">Search and inspect devices discovered on your LAN</text>
+    <rect x="1195" y="185" width="150" height="34" rx="8" fill="#17334a" stroke="#285477"/>
+    <path d="M1212 196v12m-5-6h10" stroke="#77c9ff" stroke-width="1.8" stroke-linecap="round"/>
+    <text x="1229" y="206" fill="#c4e5ff" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="600">NEW SCAN</text>
+    <rect x="446" y="256" width="899" height="496" rx="12" fill="#101c2c" stroke="#26364d"/>
+    <rect x="466" y="273" width="500" height="37" rx="8" fill="#0c1624" stroke="#27364b"/>
+    <circle cx="483" cy="289" r="6" fill="none" stroke="#7f93ad" stroke-width="1.5"/>
+    <path d="m487 294 5 5" stroke="#7f93ad" stroke-width="1.5"/>
+    <text x="502" y="294" fill="#7589a3" font-family="Inter,Arial,sans-serif" font-size="12">Search devices, vendors, IPs, hostnames...</text>
+    <rect x="981" y="273" width="146" height="37" rx="8" fill="#15263a" stroke="#293b52"/>
+    <text x="999" y="296" fill="#aebdd0" font-family="Inter,Arial,sans-serif" font-size="11">Status: All</text>
+    <path d="m1105 287 5 5 5-5" fill="none" stroke="#8296b0" stroke-width="1.5"/>
+    <rect x="1140" y="273" width="184" height="37" rx="8" fill="#15263a" stroke="#293b52"/>
+    <text x="1158" y="296" fill="#aebdd0" font-family="Inter,Arial,sans-serif" font-size="11">Sort: Recently seen</text>
+    <path d="m1302 287 5 5 5-5" fill="none" stroke="#8296b0" stroke-width="1.5"/>
+    <text x="470" y="341" fill="#7589a3" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing=".8">DEVICE</text>
+    <text x="783" y="341" fill="#7589a3" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing=".8">IP ADDRESS</text>
+    <text x="964" y="341" fill="#7589a3" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing=".8">VENDOR</text>
+    <text x="1157" y="341" fill="#7589a3" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing=".8">STATUS</text>
+    <path d="M466 354h858" stroke="#28384d"/>
+    <g font-family="Inter,Arial,sans-serif">
+      <rect x="468" y="366" width="34" height="34" rx="9" fill="#1b3853"/>
+      <rect x="478" y="374" width="14" height="13" rx="2" fill="none" stroke="#86cfff" stroke-width="1.5"/>
+      <path d="M475 391h20" stroke="#86cfff" stroke-width="1.5"/>
+      <text x="514" y="384" fill="#e7effb" font-size="12" font-weight="600">MacBook Pro</text>
+      <text x="514" y="399" fill="#7f93ad" font-size="10">macbook.local</text>
+      <text x="783" y="389" fill="#b9c9de" font-size="11">192.168.1.24</text>
+      <text x="964" y="389" fill="#b9c9de" font-size="11">Apple, Inc.</text>
+      <circle cx="1167" cy="384" r="4" fill="#47d7a3"/>
+      <text x="1179" y="388" fill="#8ce2bf" font-size="11">Online</text>
+      <path d="M466 414h858" stroke="#202f43"/>
+      <rect x="468" y="426" width="34" height="34" rx="9" fill="#263252"/>
+      <rect x="478" y="433" width="14" height="18" rx="3" fill="none" stroke="#c1b6ff" stroke-width="1.5"/>
+      <circle cx="485" cy="447" r="1" fill="#c1b6ff"/>
+      <text x="514" y="444" fill="#e7effb" font-size="12" font-weight="600">Pixel 8</text>
+      <text x="514" y="459" fill="#7f93ad" font-size="10">android-7f2a.local</text>
+      <text x="783" y="449" fill="#b9c9de" font-size="11">192.168.1.31</text>
+      <text x="964" y="449" fill="#b9c9de" font-size="11">Google, Inc.</text>
+      <circle cx="1167" cy="444" r="4" fill="#47d7a3"/>
+      <text x="1179" y="448" fill="#8ce2bf" font-size="11">Online</text>
+      <path d="M466 474h858" stroke="#202f43"/>
+      <rect x="468" y="486" width="34" height="34" rx="9" fill="#3a2f28"/>
+      <rect x="477" y="496" width="16" height="12" rx="2" fill="none" stroke="#ffd19e" stroke-width="1.5"/>
+      <path d="M480 500h10m-10 4h7" stroke="#ffd19e" stroke-width="1"/>
+      <text x="514" y="504" fill="#e7effb" font-size="12" font-weight="600">Living Room TV</text>
+      <text x="514" y="519" fill="#7f93ad" font-size="10">tv-room.local</text>
+      <text x="783" y="509" fill="#b9c9de" font-size="11">192.168.1.42</text>
+      <text x="964" y="509" fill="#b9c9de" font-size="11">Samsung</text>
+      <circle cx="1167" cy="504" r="4" fill="#47d7a3"/>
+      <text x="1179" y="508" fill="#8ce2bf" font-size="11">Online</text>
+      <path d="M466 534h858" stroke="#202f43"/>
+      <rect x="468" y="546" width="34" height="34" rx="9" fill="#24423c"/>
+      <rect x="478" y="555" width="14" height="14" rx="3" fill="none" stroke="#99e2c6" stroke-width="1.5"/>
+      <path d="M481 560h8m-8 4h8" stroke="#99e2c6" stroke-width="1"/>
+      <text x="514" y="564" fill="#e7effb" font-size="12" font-weight="600">Network Printer</text>
+      <text x="514" y="579" fill="#7f93ad" font-size="10">office-printer.local</text>
+      <text x="783" y="569" fill="#b9c9de" font-size="11">192.168.1.58</text>
+      <text x="964" y="569" fill="#b9c9de" font-size="11">Brother Industries</text>
+      <circle cx="1167" cy="564" r="4" fill="#47d7a3"/>
+      <text x="1179" y="568" fill="#8ce2bf" font-size="11">Online</text>
+      <path d="M466 594h858" stroke="#202f43"/>
+      <rect x="468" y="606" width="34" height="34" rx="9" fill="#39304c"/>
+      <path d="M478 616a8 8 0 1 1-1 8m-1-8 1 4 4-1" fill="none" stroke="#d0bcff" stroke-width="1.5"/>
+      <text x="514" y="624" fill="#e7effb" font-size="12" font-weight="600">Unknown device</text>
+      <text x="514" y="639" fill="#7f93ad" font-size="10">not resolved</text>
+      <text x="783" y="629" fill="#b9c9de" font-size="11">192.168.1.73</text>
+      <text x="964" y="629" fill="#8a9ab0" font-size="11">Vendor unavailable</text>
+      <circle cx="1167" cy="624" r="4" fill="#47d7a3"/>
+      <text x="1179" y="628" fill="#8ce2bf" font-size="11">Online</text>
+      <path d="M466 654h858" stroke="#202f43"/>
+    </g>
+    <text x="470" y="708" fill="#8296b0" font-family="Inter,Arial,sans-serif" font-size="11">Showing 5 of 12 devices</text>
+    <text x="1276" y="708" text-anchor="end" fill="#9eb0c7" font-family="Inter,Arial,sans-serif" font-size="11">1</text>
+    <rect x="1289" y="691" width="30" height="28" rx="6" fill="#193550"/>
+    <text x="1304" y="709" text-anchor="middle" fill="#b9ddff" font-family="Inter,Arial,sans-serif" font-size="11">2</text>
+    <path d="M115 812h1370l-81 85c-6 6-14 9-22 9H220c-8 0-16-3-22-9z" fill="url(#body)"/>
+    <path d="M115 812h1370l-14 16H129z" fill="#eef2f8"/>
+    <path d="M548 828h504l-13 17H561z" fill="#97a4b4" opacity=".72"/>
+    <rect x="719" y="855" width="162" height="23" rx="8" fill="#8794a5" opacity=".72"/>
+    <path d="M197 894h1206" stroke="#748193" stroke-width="2" opacity=".55"/>
+  </g>
+</svg>

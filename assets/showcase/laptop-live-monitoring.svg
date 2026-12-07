@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title description">
+  <title id="title">Wi-Fi NetMapper live monitoring on a laptop</title>
+  <desc id="description">A graphite laptop displaying real-time network health, device activity, and a live event timeline.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1">
+      <stop stop-color="#f2effb"/>
+      <stop offset="1" stop-color="#e6e2f5"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#d4c7ff" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#d4c7ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="screen" x2="0" y2="1">
+      <stop stop-color="#101b2c"/>
+      <stop offset="1" stop-color="#0b1422"/>
+    </linearGradient>
+    <linearGradient id="body" x2="0" y2="1">
+      <stop stop-color="#d8dee8"/>
+      <stop offset=".35" stop-color="#aeb8c6"/>
+      <stop offset="1" stop-color="#8793a3"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
+      <feGaussianBlur stdDeviation="25"/>
+    </filter>
+  </defs>
+  <rect width="1600" height="1000" fill="url(#background)"/>
+  <circle cx="1260" cy="210" r="360" fill="url(#glow)"/>
+  <circle cx="300" cy="830" r="320" fill="url(#glow)" opacity=".55"/>
+  <ellipse cx="800" cy="862" rx="640" ry="42" fill="#263951" opacity=".18" filter="url(#shadow)"/>
+  <g>
+    <rect x="194" y="68" width="1212" height="744" rx="36" fill="#202a38"/>
+    <rect x="207" y="81" width="1186" height="718" rx="27" fill="#080d14"/>
+    <circle cx="800" cy="93" r="3" fill="#455366"/>
+    <rect x="224" y="108" width="1152" height="670" rx="9" fill="url(#screen)"/>
+    <rect x="224" y="108" width="1152" height="52" rx="9" fill="#111d2e"/>
+    <path d="M224 151h1152" stroke="#223149"/>
+    <circle cx="251" cy="134" r="11" fill="#36a9ff"/>
+    <path d="M245 134h12m-6-6v12" stroke="#071422" stroke-width="2" stroke-linecap="round"/>
+    <text x="271" y="139" fill="#eaf2ff" font-family="Inter,Arial,sans-serif" font-size="15" font-weight="700" letter-spacing=".8">WIFI NETMAPPER</text>
+    <text x="1224" y="138" fill="#95a7bf" font-family="Inter,Arial,sans-serif" font-size="12">LOCAL NETWORK</text>
+    <circle cx="1341" cy="134" r="5" fill="#47d7a3"/>
+    <rect x="224" y="160" width="190" height="618" fill="#0d1726"/>
+    <path d="M414 160v618" stroke="#243248"/>
+    <rect x="242" y="333" width="154" height="36" rx="8" fill="#182942"/>
+    <circle cx="261" cy="351" r="5" fill="#42a5ff"/>
+    <text x="276" y="356" fill="#eaf2ff" font-family="Inter,Arial,sans-serif" font-size="13" font-weight="600">Activity</text>
+    <text x="258" y="216" fill="#768aa5" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700" letter-spacing="1.2">WORKSPACE</text>
+    <text x="276" y="244" fill="#9aabc1" font-family="Inter,Arial,sans-serif" font-size="13">Overview</text>
+    <text x="276" y="278" fill="#9aabc1" font-family="Inter,Arial,sans-serif" font-size="13">Devices</text>
+    <text x="276" y="312" fill="#9aabc1" font-family="Inter,Arial,sans-serif" font-size="13">Topology</text>
+    <circle cx="258" cy="240" r="4" fill="#7386a0"/>
+    <circle cx="258" cy="274" r="4" fill="#7386a0"/>
+    <circle cx="258" cy="308" r="4" fill="#7386a0"/>
+    <path d="M242 728h154" stroke="#243248"/>
+    <circle cx="260" cy="751" r="12" fill="#263e5c"/>
+    <text x="260" y="755" text-anchor="middle" fill="#c4ddff" font-family="Inter,Arial,sans-serif" font-size="10" font-weight="700">W</text>
+    <text x="280" y="755" fill="#9aabc1" font-family="Inter,Arial,sans-serif" font-size="12">Local network</text>
+    <text x="446" y="207" fill="#f3f7ff" font-family="Inter,Arial,sans-serif" font-size="23" font-weight="700">Live monitoring</text>
+    <text x="446" y="231" fill="#8da0b9" font-family="Inter,Arial,sans-serif" font-size="12">See meaningful changes as devices join and leave</text>
+    <rect x="1191" y="185" width="154" height="34" rx="8" fill="#15352f" stroke="#28624f"/>
+    <circle cx="1210" cy="202" r="4" fill="#47d7a3"/>
+    <text x="1222" y="206" fill="#a8efd1" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="600">MONITORING</text>
+    <rect x="446" y="256" width="275" height="78" rx="10" fill="#121f31" stroke="#23334a"/>
+    <rect x="734" y="256" width="275" height="78" rx="10" fill="#121f31" stroke="#23334a"/>
+    <rect x="1022" y="256" width="323" height="78" rx="10" fill="#121f31" stroke="#23334a"/>
+    <text x="466" y="281" fill="#8da0b9" font-family="Inter,Arial,sans-serif" font-size="11">ONLINE DEVICES</text>
+    <text x="466" y="316" fill="#f2f7ff" font-family="Inter,Arial,sans-serif" font-size="26" font-weight="700">12</text>
+    <path d="M506 310c8-8 12 3 19-4s11 2 17-9 12 3 21-7" fill="none" stroke="#57c9a1" stroke-width="2"/>
+    <text x="754" y="281" fill="#8da0b9" font-family="Inter,Arial,sans-serif" font-size="11">EVENTS TODAY</text>
+    <text x="754" y="316" fill="#f2f7ff" font-family="Inter,Arial,sans-serif" font-size="26" font-weight="700">28</text>
+    <text x="812" y="313" fill="#7cd5b3" font-family="Inter,Arial,sans-serif" font-size="11">+4 since morning</text>
+    <text x="1042" y="281" fill="#8da0b9" font-family="Inter,Arial,sans-serif" font-size="11">NETWORK HEALTH</text>
+    <text x="1042" y="314" fill="#7ce0bb" font-family="Inter,Arial,sans-serif" font-size="18" font-weight="700">All systems normal</text>
+    <rect x="446" y="352" width="548" height="378" rx="12" fill="#101c2c" stroke="#26364d"/>
+    <text x="468" y="382" fill="#e8f0fc" font-family="Inter,Arial,sans-serif" font-size="14" font-weight="600">Device activity</text>
+    <text x="468" y="402" fill="#8194ad" font-family="Inter,Arial,sans-serif" font-size="11">Network presence over the last 24 hours</text>
+    <path d="M490 448h470M490 500h470M490 552h470M490 604h470M490 656h470" stroke="#26364d" stroke-dasharray="3 6"/>
+    <path d="M490 670V433M490 670h470" stroke="#34455b"/>
+    <text x="475" y="452" text-anchor="end" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">16</text>
+    <text x="475" y="504" text-anchor="end" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">12</text>
+    <text x="475" y="556" text-anchor="end" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">8</text>
+    <text x="475" y="608" text-anchor="end" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">4</text>
+    <text x="475" y="660" text-anchor="end" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">0</text>
+    <path d="M504 586c24-21 31-20 51-6s29 5 48-21 31-16 51-20 32 7 50-17 30-10 48-8 32-16 51-29 31 16 49 12 31-30 50-18 29 5 48-14 33 12 52 2 29-20 48-14" fill="none" stroke="#4aa7ff" stroke-width="3" stroke-linecap="round"/>
+    <path d="M504 610c24-12 31-11 51-3s29 2 48-13 31-12 51-10 32 4 50-10 30-5 48-2 32-9 51-17 31 8 49 5 31-16 50-9 29 3 48-8 33 6 52 1 29-11 48-7" fill="none" stroke="#6bcca8" stroke-width="2" stroke-linecap="round" opacity=".85"/>
+    <circle cx="930" cy="454" r="4" fill="#4aa7ff"/>
+    <text x="942" y="458" fill="#a6b8cf" font-family="Inter,Arial,sans-serif" font-size="10">Online</text>
+    <circle cx="930" cy="474" r="4" fill="#6bcca8"/>
+    <text x="942" y="478" fill="#a6b8cf" font-family="Inter,Arial,sans-serif" font-size="10">Active</text>
+    <text x="490" y="694" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">00:00</text>
+    <text x="650" y="694" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">06:00</text>
+    <text x="810" y="694" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">12:00</text>
+    <text x="950" y="694" text-anchor="end" fill="#7287a1" font-family="Inter,Arial,sans-serif" font-size="9">Now</text>
+    <rect x="1010" y="352" width="335" height="378" rx="12" fill="#101c2c" stroke="#26364d"/>
+    <text x="1032" y="382" fill="#e8f0fc" font-family="Inter,Arial,sans-serif" font-size="14" font-weight="600">Recent events</text>
+    <rect x="1250" y="366" width="72" height="23" rx="6" fill="#17263a"/>
+    <text x="1286" y="382" text-anchor="middle" fill="#9eb0c7" font-family="Inter,Arial,sans-serif" font-size="10">View all</text>
+    <path d="M1046 420v260" stroke="#2e4159" stroke-width="1.5"/>
+    <circle cx="1046" cy="431" r="6" fill="#47d7a3" stroke="#132e2a" stroke-width="3"/>
+    <text x="1065" y="430" fill="#dfe9f7" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="600">Device reconnected</text>
+    <text x="1065" y="448" fill="#8194ad" font-family="Inter,Arial,sans-serif" font-size="10">MacBook Pro · 192.168.1.24</text>
+    <text x="1065" y="466" fill="#60758f" font-family="Inter,Arial,sans-serif" font-size="9">Just now</text>
+    <path d="M1032 480h291" stroke="#24344a"/>
+    <circle cx="1046" cy="502" r="6" fill="#54aaff" stroke="#172c42" stroke-width="3"/>
+    <text x="1065" y="501" fill="#dfe9f7" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="600">New device discovered</text>
+    <text x="1065" y="519" fill="#8194ad" font-family="Inter,Arial,sans-serif" font-size="10">Pixel 8 · Google, Inc.</text>
+    <text x="1065" y="537" fill="#60758f" font-family="Inter,Arial,sans-serif" font-size="9">12 min ago</text>
+    <path d="M1032 551h291" stroke="#24344a"/>
+    <circle cx="1046" cy="573" r="6" fill="#c398ff" stroke="#2a2140" stroke-width="3"/>
+    <text x="1065" y="572" fill="#dfe9f7" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="600">Device went offline</text>
+    <text x="1065" y="590" fill="#8194ad" font-family="Inter,Arial,sans-serif" font-size="10">Guest phone · 192.168.1.73</text>
+    <text x="1065" y="608" fill="#60758f" font-family="Inter,Arial,sans-serif" font-size="9">38 min ago</text>
+    <path d="M1032 622h291" stroke="#24344a"/>
+    <circle cx="1046" cy="644" r="6" fill="#f4be67" stroke="#3b3020" stroke-width="3"/>
+    <text x="1065" y="643" fill="#dfe9f7" font-family="Inter,Arial,sans-serif" font-size="11" font-weight="600">Network scan completed</text>
+    <text x="1065" y="661" fill="#8194ad" font-family="Inter,Arial,sans-serif" font-size="10">12 devices observed · 2.4s</text>
+    <text x="1065" y="679" fill="#60758f" font-family="Inter,Arial,sans-serif" font-size="9">1 hour ago</text>
+    <path d="M115 812h1370l-81 85c-6 6-14 9-22 9H220c-8 0-16-3-22-9z" fill="url(#body)"/>
+    <path d="M115 812h1370l-14 16H129z" fill="#eef2f8"/>
+    <path d="M548 828h504l-13 17H561z" fill="#97a4b4" opacity=".72"/>
+    <rect x="719" y="855" width="162" height="23" rx="8" fill="#8794a5" opacity=".72"/>
+    <path d="M197 894h1206" stroke="#748193" stroke-width="2" opacity=".55"/>
+  </g>
+</svg>
