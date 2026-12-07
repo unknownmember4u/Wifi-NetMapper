@@ -14,6 +14,14 @@
       <stop stop-color="#101b2c"/>
       <stop offset="1" stop-color="#0b1422"/>
     </linearGradient>
+    <filter id="light-theme" color-interpolation-filters="sRGB">
+      <feComponentTransfer>
+        <feFuncR type="table" tableValues="1 0"/>
+        <feFuncG type="table" tableValues="1 0"/>
+        <feFuncB type="table" tableValues="1 0"/>
+      </feComponentTransfer>
+      <feColorMatrix type="hueRotate" values="180"/>
+    </filter>
     <linearGradient id="body" x2="0" y2="1">
       <stop stop-color="#d8dee8"/>
       <stop offset=".35" stop-color="#aeb8c6"/>
@@ -31,6 +39,7 @@
     <rect x="194" y="68" width="1212" height="744" rx="36" fill="#202a38"/>
     <rect x="207" y="81" width="1186" height="718" rx="27" fill="#080d14"/>
     <circle cx="800" cy="93" r="3" fill="#455366"/>
+    <g filter="url(#light-theme)">
     <rect x="224" y="108" width="1152" height="670" rx="9" fill="url(#screen)"/>
     <rect x="224" y="108" width="1152" height="52" rx="9" fill="#111d2e"/>
     <path d="M224 151h1152" stroke="#223149"/>
@@ -131,6 +140,7 @@
     <text x="1276" y="708" text-anchor="end" fill="#9eb0c7" font-family="Inter,Arial,sans-serif" font-size="11">1</text>
     <rect x="1289" y="691" width="30" height="28" rx="6" fill="#193550"/>
     <text x="1304" y="709" text-anchor="middle" fill="#b9ddff" font-family="Inter,Arial,sans-serif" font-size="11">2</text>
+    </g>
     <path d="M115 812h1370l-81 85c-6 6-14 9-22 9H220c-8 0-16-3-22-9z" fill="url(#body)"/>
     <path d="M115 812h1370l-14 16H129z" fill="#eef2f8"/>
     <path d="M548 828h504l-13 17H561z" fill="#97a4b4" opacity=".72"/>
