@@ -2,6 +2,12 @@
 
 Local-first Linux Wi-Fi/LAN network discovery, device fingerprinting, SQLite history, deterministic topology mapping, live monitoring, and REST/WebSocket API daemon.
 
+## Showcase
+
+| Network topology | Device inventory | Live monitoring |
+|---|---|---|
+| ![Wi-Fi NetMapper network topology displayed on a laptop](assets/showcase/laptop-network-topology.svg) | ![Wi-Fi NetMapper device inventory displayed on a laptop](assets/showcase/laptop-device-inventory.svg) | ![Wi-Fi NetMapper live monitoring displayed on a laptop](assets/showcase/laptop-live-monitoring.svg) |
+
 ## Architecture
 
 - **Platform:** Linux
